@@ -195,6 +195,18 @@ func alterTable(t *Table, name string) string {
 	return "ALTER TABLE ONLY " + name
 }
 
+// addConstraint is ALTER TABLE … ADD CONSTRAINT restating c on t, named rel
+// in the script. A CHECK constraint is added without ONLY: PostgreSQL
+// refuses ONLY for one an inheritance child must take too (42P16), and the
+// child then has it inherited, as it had.
+func addConstraint(t *Table, rel string, c *Constraint) string {
+	alter := alterTable(t, rel)
+	if c.Kind == ConstraintCheck {
+		alter = "ALTER TABLE " + rel
+	}
+	return alter + " ADD CONSTRAINT " + pgsql.QuoteIdent(c.Name) + " " + c.Definition
+}
+
 // tableTail is every statement after the CREATE TABLE.
 func (sc *Scripter) tableTail(p *tableParts, name string) []string {
 	o, t := sc.opts, p.table
@@ -202,7 +214,7 @@ func (sc *Scripter) tableTail(p *tableParts, name string) []string {
 	var stmts []string
 	for _, c := range p.constraints {
 		if c.IsLocal && c.Kind != ConstraintNotNull && !inlineConstraint(c) {
-			stmts = append(stmts, alter+" ADD CONSTRAINT "+pgsql.QuoteIdent(c.Name)+" "+c.Definition)
+			stmts = append(stmts, addConstraint(t, name, c))
 		}
 	}
 	for _, c := range p.columns {
@@ -211,7 +223,7 @@ func (sc *Scripter) tableTail(p *tableParts, name string) []string {
 		}
 	}
 	stmts = append(stmts, sc.indexStatements(p.indexes, name, t.Kind == RelationPartitionedTable)...)
-	stmts = append(stmts, o.relationStatistics(p.statistics)...)
+	stmts = append(stmts, o.relationStatistics(p.statistics, t.Schema)...)
 	if t.RowSecurity {
 		stmts = append(stmts, "ALTER TABLE "+name+" ENABLE ROW LEVEL SECURITY")
 	}
@@ -255,7 +267,7 @@ func (sc *Scripter) tableTail(p *tableParts, name string) []string {
 	for _, r := range p.rules {
 		stmts = append(stmts, o.comment("RULE "+pgsql.QuoteIdent(r.Name)+" ON "+name, r.Comment))
 	}
-	stmts = append(stmts, o.relationStatisticsTail(p.statistics)...)
+	stmts = append(stmts, o.relationStatisticsTail(p.statistics, t.Schema)...)
 	stmts = append(stmts, o.privileges("TABLE "+name, SecurableTable, t.Owner, t.Privileges, t.PrivilegesDefault, sc.db.server.version)...)
 	if o.IncludePrivileges {
 		stmts = append(stmts, columnACLStatements(name, p.columns)...)
@@ -586,67 +598,75 @@ type viewParts struct {
 // ScriptAlter) with its options and the server's rendering of its query,
 // column defaults, triggers, rules, owner, comments and privileges.
 func (sc *Scripter) ScriptView(ctx context.Context, schema, name string) (string, error) {
-	op := "script view " + pgsql.QualifiedName(schema, name)
 	return scriptOf(ctx, sc.in(schema), func(ctx context.Context) (*viewParts, error) {
-		v, err := sc.db.ViewByName(ctx, schema, name)
+		return sc.readView(ctx, schema, name)
+	}, sc.viewScript)
+}
+
+func (sc *Scripter) readView(ctx context.Context, schema, name string) (*viewParts, error) {
+	v, err := sc.db.ViewByName(ctx, schema, name)
+	if err != nil {
+		return nil, err
+	}
+	p := &viewParts{view: v}
+	if p.columns, err = v.Columns(ctx); err != nil {
+		return nil, err
+	}
+	if p.triggers, err = v.Triggers(ctx); err != nil {
+		return nil, err
+	}
+	if p.rules, err = v.Rules(ctx); err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
+// viewScript is ScriptView's script of the view p.view; it writes the
+// triggers and rules p holds, so a copy without them is the view alone.
+func (sc *Scripter) viewScript(p *viewParts) (string, error) {
+	o, v := sc.opts, p.view
+	op := "script view " + pgsql.QualifiedName(v.Schema, v.Name)
+	vname := o.name(v.Schema, v.Name)
+	if s, ok := o.member("view "+vname, v.Origin); ok {
+		return s, nil
+	}
+	return o.script(op, o.drop("VIEW", vname), func(s *scriptText) error {
+		opts, err := storageParameters(v.Options)
 		if err != nil {
-			return nil, err
+			return wrapScript(op, err)
 		}
-		p := &viewParts{view: v}
-		if p.columns, err = v.Columns(ctx); err != nil {
-			return nil, err
+		stmt := "CREATE " + o.orReplace() + "VIEW " + vname
+		if opts != "" {
+			stmt += " WITH " + opts
 		}
-		if p.triggers, err = v.Triggers(ctx); err != nil {
-			return nil, err
+		s.add(stmt + " AS\n" + viewQuery(v.Definition))
+		for _, c := range p.columns {
+			if c.Default != "" {
+				s.add("ALTER VIEW " + vname + " ALTER COLUMN " + pgsql.QuoteIdent(c.Name) + " SET DEFAULT " + c.Default)
+			}
 		}
-		if p.rules, err = v.Rules(ctx); err != nil {
-			return nil, err
+		for _, t := range p.triggers {
+			s.add(sc.triggerStatements(t, vname, false)...)
 		}
-		return p, nil
-	}, func(p *viewParts) (string, error) {
-		o, v := sc.opts, p.view
-		vname := o.name(v.Schema, v.Name)
-		if s, ok := o.member("view "+vname, v.Origin); ok {
-			return s, nil
+		for _, r := range p.rules {
+			s.add(ruleStatements(r, vname, false)...)
 		}
-		return o.script(op, o.drop("VIEW", vname), func(s *scriptText) error {
-			opts, err := storageParameters(v.Options)
-			if err != nil {
-				return wrapScript(op, err)
-			}
-			stmt := "CREATE " + o.orReplace() + "VIEW " + vname
-			if opts != "" {
-				stmt += " WITH " + opts
-			}
-			s.add(stmt + " AS\n" + viewQuery(v.Definition))
-			for _, c := range p.columns {
-				if c.Default != "" {
-					s.add("ALTER VIEW " + vname + " ALTER COLUMN " + pgsql.QuoteIdent(c.Name) + " SET DEFAULT " + c.Default)
-				}
-			}
-			for _, t := range p.triggers {
-				s.add(sc.triggerStatements(t, vname, false)...)
-			}
-			for _, r := range p.rules {
-				s.add(ruleStatements(r, vname, false)...)
-			}
-			s.add(o.owner("VIEW", vname, v.Owner))
-			s.add(o.comment("VIEW "+vname, v.Comment))
-			for _, c := range p.columns {
-				s.add(o.comment("COLUMN "+vname+"."+pgsql.QuoteIdent(c.Name), c.Comment))
-			}
-			for _, t := range p.triggers {
-				s.add(o.comment("TRIGGER "+pgsql.QuoteIdent(t.Name)+" ON "+vname, t.Comment))
-			}
-			for _, r := range p.rules {
-				s.add(o.comment("RULE "+pgsql.QuoteIdent(r.Name)+" ON "+vname, r.Comment))
-			}
-			s.add(o.privileges("TABLE "+vname, SecurableTable, v.Owner, v.Privileges, v.PrivilegesDefault, sc.db.server.version)...)
-			if o.IncludePrivileges {
-				s.add(columnACLStatements(vname, p.columns)...)
-			}
-			return nil
-		})
+		s.add(o.owner("VIEW", vname, v.Owner))
+		s.add(o.comment("VIEW "+vname, v.Comment))
+		for _, c := range p.columns {
+			s.add(o.comment("COLUMN "+vname+"."+pgsql.QuoteIdent(c.Name), c.Comment))
+		}
+		for _, t := range p.triggers {
+			s.add(o.comment("TRIGGER "+pgsql.QuoteIdent(t.Name)+" ON "+vname, t.Comment))
+		}
+		for _, r := range p.rules {
+			s.add(o.comment("RULE "+pgsql.QuoteIdent(r.Name)+" ON "+vname, r.Comment))
+		}
+		s.add(o.privileges("TABLE "+vname, SecurableTable, v.Owner, v.Privileges, v.PrivilegesDefault, sc.db.server.version)...)
+		if o.IncludePrivileges {
+			s.add(columnACLStatements(vname, p.columns)...)
+		}
+		return nil
 	})
 }
 
@@ -706,7 +726,7 @@ func (sc *Scripter) ScriptMaterializedView(ctx context.Context, schema, name str
 			}
 			s.add(stmt)
 			s.add(sc.indexStatements(p.indexes, mname, false)...)
-			s.add(o.relationStatistics(p.statistics)...)
+			s.add(o.relationStatistics(p.statistics, m.Schema)...)
 			s.add(o.owner("MATERIALIZED VIEW", mname, m.Owner))
 			s.add(o.comment("MATERIALIZED VIEW "+mname, m.Comment))
 			for _, c := range p.columns {
@@ -715,7 +735,7 @@ func (sc *Scripter) ScriptMaterializedView(ctx context.Context, schema, name str
 			for _, i := range p.indexes {
 				s.add(o.comment("INDEX "+o.name(m.Schema, i.Name), i.Comment))
 			}
-			s.add(o.relationStatisticsTail(p.statistics)...)
+			s.add(o.relationStatisticsTail(p.statistics, m.Schema)...)
 			s.add(o.privileges("TABLE "+mname, SecurableTable, m.Owner, m.Privileges, m.PrivilegesDefault, sc.db.server.version)...)
 			if o.IncludePrivileges {
 				s.add(columnACLStatements(mname, p.columns)...)
@@ -751,106 +771,114 @@ type foreignTableParts struct {
 // OPTIONS — or PARTITION OF its parent — then triggers, owner, comments and
 // privileges.
 func (sc *Scripter) ScriptForeignTable(ctx context.Context, schema, name string) (string, error) {
-	op := "script foreign table " + pgsql.QualifiedName(schema, name)
 	return scriptOf(ctx, sc.in(schema), func(ctx context.Context) (*foreignTableParts, error) {
-		f, err := sc.db.ForeignTableByName(ctx, schema, name)
-		if err != nil {
-			return nil, err
-		}
-		p := &foreignTableParts{table: f}
-		if p.columns, err = f.Columns(ctx); err != nil {
-			return nil, err
-		}
-		if p.constraints, err = f.Constraints(ctx); err != nil {
-			return nil, err
-		}
-		if p.triggers, err = f.Triggers(ctx); err != nil {
-			return nil, err
-		}
-		return p, nil
-	}, func(p *foreignTableParts) (string, error) {
-		o, f := sc.opts, p.table
-		fname := o.name(f.Schema, f.Name)
-		if s, ok := o.member("foreign table "+fname, f.Origin); ok {
-			return s, nil
-		}
-		return o.script(op, o.drop("FOREIGN TABLE", fname), func(s *scriptText) error {
-			partition := f.IsPartition && len(f.Parents) == 1
-			var elems []string
-			if !partition {
-				for _, c := range p.columns {
-					if !c.IsLocal {
-						continue
-					}
-					def, err := columnDefinition(c, int(sc.db.server.version))
-					if err != nil {
-						return wrapScript(op, err)
-					}
-					elems = append(elems, def)
-				}
-			}
-			var later []string
-			for _, c := range p.constraints {
-				switch {
-				case inlineConstraint(c):
-					elems = append(elems, "CONSTRAINT "+pgsql.QuoteIdent(c.Name)+" "+c.Definition)
-				case c.IsLocal && c.Kind != ConstraintNotNull:
-					later = append(later, "ALTER FOREIGN TABLE "+fname+" ADD CONSTRAINT "+pgsql.QuoteIdent(c.Name)+" "+c.Definition)
-				}
-			}
-			var b strings.Builder
-			b.WriteString("CREATE FOREIGN TABLE" + o.ifNotExists() + " " + fname)
-			body := ""
-			if len(elems) > 0 {
-				body = "\n    " + strings.Join(elems, ",\n    ") + "\n"
-			}
-			if partition {
-				b.WriteString(" PARTITION OF " + f.Parents[0].QualifiedName())
-				if body != "" {
-					b.WriteString(" (" + body + ")")
-				}
-				b.WriteString("\n" + f.PartitionBound)
-			} else {
-				b.WriteString(" (" + body + ")")
-				if len(f.Parents) > 0 {
-					parents := make([]string, len(f.Parents))
-					for i, par := range f.Parents {
-						parents[i] = par.QualifiedName()
-					}
-					b.WriteString("\nINHERITS (" + strings.Join(parents, ", ") + ")")
-				}
-			}
-			b.WriteString("\nSERVER " + pgsql.QuoteIdent(f.Server))
-			if len(f.Options) > 0 {
-				b.WriteString("\nOPTIONS " + genericOptions(f.Options))
-			}
-			s.add(b.String())
-			s.add(later...)
-			for _, t := range p.triggers {
-				if !t.Inherited {
-					s.add(sc.triggerStatements(t, fname, false)...)
-				}
-			}
-			s.add(o.owner("FOREIGN TABLE", fname, f.Owner))
-			s.add(o.comment("FOREIGN TABLE "+fname, f.Comment))
+		return sc.readForeignTable(ctx, schema, name)
+	}, sc.foreignTableScript)
+}
+
+func (sc *Scripter) readForeignTable(ctx context.Context, schema, name string) (*foreignTableParts, error) {
+	f, err := sc.db.ForeignTableByName(ctx, schema, name)
+	if err != nil {
+		return nil, err
+	}
+	p := &foreignTableParts{table: f}
+	if p.columns, err = f.Columns(ctx); err != nil {
+		return nil, err
+	}
+	if p.constraints, err = f.Constraints(ctx); err != nil {
+		return nil, err
+	}
+	if p.triggers, err = f.Triggers(ctx); err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
+// foreignTableScript is ScriptForeignTable's script of p.table; it writes
+// the triggers p holds, so a copy without them is the foreign table alone.
+func (sc *Scripter) foreignTableScript(p *foreignTableParts) (string, error) {
+	o, f := sc.opts, p.table
+	op := "script foreign table " + pgsql.QualifiedName(f.Schema, f.Name)
+	fname := o.name(f.Schema, f.Name)
+	if s, ok := o.member("foreign table "+fname, f.Origin); ok {
+		return s, nil
+	}
+	return o.script(op, o.drop("FOREIGN TABLE", fname), func(s *scriptText) error {
+		partition := f.IsPartition && len(f.Parents) == 1
+		var elems []string
+		if !partition {
 			for _, c := range p.columns {
-				s.add(o.comment("COLUMN "+fname+"."+pgsql.QuoteIdent(c.Name), c.Comment))
-			}
-			for _, c := range p.constraints {
-				if c.IsLocal {
-					s.add(o.comment("CONSTRAINT "+pgsql.QuoteIdent(c.Name)+" ON "+fname, c.Comment))
+				if !c.IsLocal {
+					continue
 				}
-			}
-			for _, t := range p.triggers {
-				if !t.Inherited {
-					s.add(o.comment("TRIGGER "+pgsql.QuoteIdent(t.Name)+" ON "+fname, t.Comment))
+				def, err := columnDefinition(c, int(sc.db.server.version))
+				if err != nil {
+					return wrapScript(op, err)
 				}
+				elems = append(elems, def)
 			}
-			s.add(o.privileges("TABLE "+fname, SecurableTable, f.Owner, f.Privileges, f.PrivilegesDefault, sc.db.server.version)...)
-			if o.IncludePrivileges {
-				s.add(columnACLStatements(fname, p.columns)...)
+		}
+		var later []string
+		for _, c := range p.constraints {
+			switch {
+			case inlineConstraint(c):
+				elems = append(elems, "CONSTRAINT "+pgsql.QuoteIdent(c.Name)+" "+c.Definition)
+			case c.IsLocal && c.Kind != ConstraintNotNull:
+				later = append(later, "ALTER FOREIGN TABLE "+fname+" ADD CONSTRAINT "+pgsql.QuoteIdent(c.Name)+" "+c.Definition)
 			}
-			return nil
-		})
+		}
+		var b strings.Builder
+		b.WriteString("CREATE FOREIGN TABLE" + o.ifNotExists() + " " + fname)
+		body := ""
+		if len(elems) > 0 {
+			body = "\n    " + strings.Join(elems, ",\n    ") + "\n"
+		}
+		if partition {
+			b.WriteString(" PARTITION OF " + f.Parents[0].QualifiedName())
+			if body != "" {
+				b.WriteString(" (" + body + ")")
+			}
+			b.WriteString("\n" + f.PartitionBound)
+		} else {
+			b.WriteString(" (" + body + ")")
+			if len(f.Parents) > 0 {
+				parents := make([]string, len(f.Parents))
+				for i, par := range f.Parents {
+					parents[i] = par.QualifiedName()
+				}
+				b.WriteString("\nINHERITS (" + strings.Join(parents, ", ") + ")")
+			}
+		}
+		b.WriteString("\nSERVER " + pgsql.QuoteIdent(f.Server))
+		if len(f.Options) > 0 {
+			b.WriteString("\nOPTIONS " + genericOptions(f.Options))
+		}
+		s.add(b.String())
+		s.add(later...)
+		for _, t := range p.triggers {
+			if !t.Inherited {
+				s.add(sc.triggerStatements(t, fname, false)...)
+			}
+		}
+		s.add(o.owner("FOREIGN TABLE", fname, f.Owner))
+		s.add(o.comment("FOREIGN TABLE "+fname, f.Comment))
+		for _, c := range p.columns {
+			s.add(o.comment("COLUMN "+fname+"."+pgsql.QuoteIdent(c.Name), c.Comment))
+		}
+		for _, c := range p.constraints {
+			if c.IsLocal {
+				s.add(o.comment("CONSTRAINT "+pgsql.QuoteIdent(c.Name)+" ON "+fname, c.Comment))
+			}
+		}
+		for _, t := range p.triggers {
+			if !t.Inherited {
+				s.add(o.comment("TRIGGER "+pgsql.QuoteIdent(t.Name)+" ON "+fname, t.Comment))
+			}
+		}
+		s.add(o.privileges("TABLE "+fname, SecurableTable, f.Owner, f.Privileges, f.PrivilegesDefault, sc.db.server.version)...)
+		if o.IncludePrivileges {
+			s.add(columnACLStatements(fname, p.columns)...)
+		}
+		return nil
 	})
 }

@@ -355,6 +355,7 @@ func TestLiveVersionSweep(t *testing.T) {
 			sweepRoutines(sw)
 			sweepFragments(sw)
 			sweepDependencies(sw, db, plainRole)
+			sweepScripter(sw, db)
 			sw.checkCoverage()
 
 			slices.Sort(sw.failed)
@@ -1927,5 +1928,45 @@ func sweepDependencies(sw *sweep, db *Database, plain *Role) {
 			err = fmt.Errorf("%+v: want app.parent_totals alone", rs)
 		}
 		return err
+	})
+}
+
+// sweepScripter drives the whole-database script's reads (P5.3): the
+// fixture database scripted whole, its tables in dependency order, and the
+// description of an object pgmo does not script.
+func sweepScripter(sw *sweep, db *Database) {
+	sw.call("Scripter.ScriptDatabaseObjects(scratch database)", func(ctx context.Context) error {
+		r, err := NewScripter(db, DefaultScriptOptions()).ScriptDatabaseObjectList(ctx, ObjectScriptOptions{})
+		if err != nil {
+			return err
+		}
+		at := func(kind ScriptedKind, label string) int {
+			return slices.IndexFunc(r.Objects, func(o ScriptedObject) bool { return o.Kind == kind && o.Label == label })
+		}
+		parent, child := at(ScriptedTable, "table app.parent"), at(ScriptedTable, "table app.child")
+		key := slices.IndexFunc(r.Objects, func(o ScriptedObject) bool { return o.Kind == ScriptedForeignKey && o.Table == "child" })
+		if parent < 0 || child < 0 || key < max(parent, child) {
+			return fmt.Errorf("app.parent at %d, app.child at %d, its foreign key at %d: want both tables before the key", parent, child, key)
+		}
+		for _, o := range r.Objects {
+			if o.Note != "" {
+				return fmt.Errorf("%s not scripted: %s", o.Label, o.Note)
+			}
+		}
+		return nil
+	})
+	sw.call("Scripter.ScriptDatabaseObjects(describe)", func(ctx context.Context) error {
+		s, err := db.SchemaByName(ctx, "app")
+		if err != nil {
+			return err
+		}
+		got, err := db.describeObjects(ctx, []ObjectAddress{s.Address(), {Catalog: "pg_namespace", OID: 11}})
+		if err != nil {
+			return err
+		}
+		if !slices.Equal(got, []string{"schema app", "schema pg_catalog"}) {
+			return fmt.Errorf("described %q", got)
+		}
+		return nil
 	})
 }

@@ -127,3 +127,70 @@ func TestScriptInsideInTransaction(t *testing.T) {
 		t.Errorf("sent %q", got)
 	}
 }
+
+// The whole-database script reads in one REPEATABLE READ, READ ONLY
+// transaction of its own (inside InTransaction a savepoint, which cannot
+// change its isolation), pinned to the script's settings, and rolls it
+// back; another verb than CREATE is refused before anything is sent.
+func TestScriptDatabaseObjectsSnapshot(t *testing.T) {
+	f := pgmotest.New(t)
+	other := f.Database("appdb")
+	other.On("FROM pg_catalog.", pgmotest.Rows()) // an empty database
+	sc := pgmo.NewScripter(f.Server().DatabaseRef("appdb"), pgmo.DefaultScriptOptions())
+	r, err := sc.ScriptDatabaseObjectList(t.Context(), pgmo.ObjectScriptOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Objects) != 0 || len(r.Warnings) != 0 || !strings.HasPrefix(r.Preamble, "SET check_function_bodies = false;") {
+		t.Errorf("empty database: %+v", r)
+	}
+	qs := statements(other)
+	if len(qs) < 4 || qs[0] != "begin" || qs[1] != "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY" ||
+		!strings.Contains(qs[2], "set_config('search_path', $1, true)") || qs[len(qs)-1] != "rollback" {
+		t.Errorf("statements = %q", qs)
+	}
+	for _, q := range other.Queries() {
+		if strings.Contains(q.Text, "set_config('search_path'") && (len(q.Args) != 1 || q.Args[0] != "pg_catalog, pg_temp") {
+			t.Errorf("render path %v", q.Args)
+		}
+	}
+
+	// Inside InTransaction: a savepoint, no SET TRANSACTION.
+	g := pgmotest.New(t)
+	g.On("FROM pg_catalog.", pgmotest.Rows())
+	gsc := pgmo.NewScripter(g.Server().DatabaseRef(pgmotest.DefaultDatabase), pgmo.DefaultScriptOptions())
+	if err := g.Server().InTransaction(t.Context(), func(ctx context.Context) error {
+		_, err := gsc.ScriptDatabaseObjectList(ctx, pgmo.ObjectScriptOptions{})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range statements(g) {
+		if strings.HasPrefix(q, "SET TRANSACTION") {
+			t.Errorf("SET TRANSACTION inside InTransaction: %q", statements(g))
+		}
+	}
+
+	// A failed read ends the script and rolls back.
+	h := pgmotest.New(t)
+	hdb := h.Database("appdb")
+	hdb.On("FROM pg_catalog.pg_depend d", pgmotest.Fail(errors.New("boom")))
+	hdb.On("FROM pg_catalog.", pgmotest.Rows())
+	if _, err := pgmo.NewScripter(h.Server().DatabaseRef("appdb"), pgmo.DefaultScriptOptions()).
+		ScriptDatabaseObjects(t.Context(), pgmo.ObjectScriptOptions{}); err == nil || !strings.Contains(err.Error(), "boom") {
+		t.Errorf("failed read: %v", err)
+	}
+	if qs := statements(hdb); qs[len(qs)-1] != "rollback" {
+		t.Errorf("after a failed read: %q", qs)
+	}
+
+	for _, v := range []pgmo.ScriptVerb{pgmo.ScriptDrop, pgmo.ScriptDropAndCreate, pgmo.ScriptAlter} {
+		k := pgmotest.New(t)
+		o := pgmo.DefaultScriptOptions()
+		o.Verb = v
+		_, err := pgmo.NewScripter(k.Server().DatabaseRef("appdb"), o).ScriptDatabaseObjects(t.Context(), pgmo.ObjectScriptOptions{})
+		if !errors.Is(err, pgmo.ErrInvalidRequest) || len(statements(k.Database("appdb"))) != 0 {
+			t.Errorf("%s: %v, sent %q", v, err, statements(k.Database("appdb")))
+		}
+	}
+}

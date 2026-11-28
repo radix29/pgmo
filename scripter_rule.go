@@ -78,8 +78,8 @@ func (sc *Scripter) ScriptRule(ctx context.Context, schema, table, name string) 
 // asks — and SET STATISTICS for a target other than the default.
 // pg_get_statisticsobjdef always writes the name qualified; a definition
 // not starting so is left as the server gave it.
-func (o ScriptOptions) statisticsStatements(s *StatisticsObject) []string {
-	name := o.name(s.Schema, s.Name)
+func (o ScriptOptions) statisticsStatements(s *StatisticsObject, path string) []string {
+	name := o.nameIn(path, s.Schema, s.Name)
 	def := s.Definition
 	if rest, ok := strings.CutPrefix(def, "CREATE STATISTICS "+pgsql.QualifiedName(s.Schema, s.Name)+" "); ok {
 		def = "CREATE STATISTICS" + o.ifNotExists() + " " + name + " " + rest
@@ -93,11 +93,11 @@ func (o ScriptOptions) statisticsStatements(s *StatisticsObject) []string {
 
 // relationStatistics are the CREATE statements of a relation's statistics
 // objects, an extension's members left out: CREATE EXTENSION makes them.
-func (o ScriptOptions) relationStatistics(stats []*StatisticsObject) []string {
+func (o ScriptOptions) relationStatistics(stats []*StatisticsObject, path string) []string {
 	var stmts []string
 	for _, s := range stats {
 		if !s.IsExtensionMember() {
-			stmts = append(stmts, o.statisticsStatements(s)...)
+			stmts = append(stmts, o.statisticsStatements(s, path)...)
 		}
 	}
 	return stmts
@@ -105,11 +105,11 @@ func (o ScriptOptions) relationStatistics(stats []*StatisticsObject) []string {
 
 // relationStatisticsTail are the owner and comment of a relation's
 // statistics objects, but an extension's members.
-func (o ScriptOptions) relationStatisticsTail(stats []*StatisticsObject) []string {
+func (o ScriptOptions) relationStatisticsTail(stats []*StatisticsObject, path string) []string {
 	var stmts []string
 	for _, s := range stats {
 		if !s.IsExtensionMember() {
-			name := o.name(s.Schema, s.Name)
+			name := o.nameIn(path, s.Schema, s.Name)
 			stmts = append(stmts, o.owner("STATISTICS", name, s.Owner), o.comment("STATISTICS "+name, s.Comment))
 		}
 	}
@@ -131,8 +131,8 @@ func (sc *Scripter) ScriptStatisticsObject(ctx context.Context, schema, name str
 			return s, nil
 		}
 		return o.script(op, o.drop("STATISTICS", sname), func(s *scriptText) error {
-			s.add(o.statisticsStatements(st)...)
-			s.add(o.relationStatisticsTail([]*StatisticsObject{st})...)
+			s.add(o.statisticsStatements(st, st.Schema)...)
+			s.add(o.relationStatisticsTail([]*StatisticsObject{st}, st.Schema)...)
 			return nil
 		})
 	})

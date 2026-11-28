@@ -22,55 +22,68 @@ import (
 // current value is data, not DDL, and is not restated. An identity
 // column's sequence is its column's: a note saying so.
 func (sc *Scripter) ScriptSequence(ctx context.Context, schema, name string) (string, error) {
-	op := "script sequence " + pgsql.QualifiedName(schema, name)
 	return scriptOf(ctx, sc.in(schema), func(ctx context.Context) (*Sequence, error) {
 		return sc.db.SequenceByName(ctx, schema, name)
-	}, func(q *Sequence) (string, error) {
-		o := sc.opts
-		qname := o.name(q.Schema, q.Name)
-		if s, ok := o.member("sequence "+qname, q.Origin); ok {
-			return s, nil
+	}, func(q *Sequence) (string, error) { return sc.sequenceScript(q, true) })
+}
+
+// sequenceScript is ScriptSequence's script of q, with its OWNED BY when
+// ownedBy: a database script writes that once the owning table exists.
+func (sc *Scripter) sequenceScript(q *Sequence, ownedBy bool) (string, error) {
+	o := sc.opts
+	op := "script sequence " + pgsql.QualifiedName(q.Schema, q.Name)
+	qname := o.name(q.Schema, q.Name)
+	if s, ok := o.member("sequence "+qname, q.Origin); ok {
+		return s, nil
+	}
+	if q.Identity {
+		var s scriptText
+		s.notef("sequence %s is the identity sequence of %s.%s: created and dropped with its column",
+			qname, q.OwnedBy.QualifiedName(), pgsql.QuoteIdent(q.OwnedByColumn))
+		return s.String(), nil
+	}
+	return o.script(op, o.drop("SEQUENCE", qname), func(s *scriptText) error {
+		var b strings.Builder
+		b.WriteString("CREATE ")
+		switch q.Persistence {
+		case PersistenceUnlogged:
+			b.WriteString("UNLOGGED ")
+		case PersistenceTemporary:
+			b.WriteString("TEMPORARY ")
+			qname = pgsql.QuoteIdent(q.Name)
 		}
-		if q.Identity {
-			var s scriptText
-			s.notef("sequence %s is the identity sequence of %s.%s: created and dropped with its column",
-				qname, q.OwnedBy.QualifiedName(), pgsql.QuoteIdent(q.OwnedByColumn))
-			return s.String(), nil
+		b.WriteString("SEQUENCE" + o.ifNotExists() + " " + qname)
+		if q.DataType != "" {
+			b.WriteString("\n    AS " + q.DataType)
 		}
-		return o.script(op, o.drop("SEQUENCE", qname), func(s *scriptText) error {
-			var b strings.Builder
-			b.WriteString("CREATE ")
-			switch q.Persistence {
-			case PersistenceUnlogged:
-				b.WriteString("UNLOGGED ")
-			case PersistenceTemporary:
-				b.WriteString("TEMPORARY ")
-				qname = pgsql.QuoteIdent(q.Name)
-			}
-			b.WriteString("SEQUENCE" + o.ifNotExists() + " " + qname)
-			if q.DataType != "" {
-				b.WriteString("\n    AS " + q.DataType)
-			}
-			b.WriteString("\n    START WITH " + strconv.FormatInt(q.Start, 10))
-			b.WriteString("\n    INCREMENT BY " + strconv.FormatInt(q.Increment, 10))
-			b.WriteString("\n    MINVALUE " + strconv.FormatInt(q.MinValue, 10))
-			b.WriteString("\n    MAXVALUE " + strconv.FormatInt(q.MaxValue, 10))
-			b.WriteString("\n    CACHE " + strconv.FormatInt(q.Cache, 10))
-			if q.Cycle {
-				b.WriteString("\n    CYCLE")
-			} else {
-				b.WriteString("\n    NO CYCLE")
-			}
-			s.add(b.String())
-			if q.OwnedBy.Name != "" {
-				s.add("ALTER SEQUENCE " + qname + " OWNED BY " + q.OwnedBy.QualifiedName() + "." + pgsql.QuoteIdent(q.OwnedByColumn))
-			}
-			s.add(o.owner("SEQUENCE", qname, q.Owner))
-			s.add(o.comment("SEQUENCE "+qname, q.Comment))
-			s.add(o.privileges("SEQUENCE "+qname, SecurableSequence, q.Owner, q.Privileges, q.PrivilegesDefault, sc.db.server.version)...)
-			return nil
-		})
+		b.WriteString("\n    START WITH " + strconv.FormatInt(q.Start, 10))
+		b.WriteString("\n    INCREMENT BY " + strconv.FormatInt(q.Increment, 10))
+		b.WriteString("\n    MINVALUE " + strconv.FormatInt(q.MinValue, 10))
+		b.WriteString("\n    MAXVALUE " + strconv.FormatInt(q.MaxValue, 10))
+		b.WriteString("\n    CACHE " + strconv.FormatInt(q.Cache, 10))
+		if q.Cycle {
+			b.WriteString("\n    CYCLE")
+		} else {
+			b.WriteString("\n    NO CYCLE")
+		}
+		s.add(b.String())
+		if ownedBy {
+			s.add(sequenceOwnedBy(qname, q))
+		}
+		s.add(o.owner("SEQUENCE", qname, q.Owner))
+		s.add(o.comment("SEQUENCE "+qname, q.Comment))
+		s.add(o.privileges("SEQUENCE "+qname, SecurableSequence, q.Owner, q.Privileges, q.PrivilegesDefault, sc.db.server.version)...)
+		return nil
 	})
+}
+
+// sequenceOwnedBy is ALTER SEQUENCE … OWNED BY restating the column q is
+// owned by, "" for none. qname is q's name as the script writes it.
+func sequenceOwnedBy(qname string, q *Sequence) string {
+	if q.OwnedBy.Name == "" {
+		return ""
+	}
+	return "ALTER SEQUENCE " + qname + " OWNED BY " + q.OwnedBy.QualifiedName() + "." + pgsql.QuoteIdent(q.OwnedByColumn)
 }
 
 // ScriptType scripts the type schema.name — an enum, composite, range or

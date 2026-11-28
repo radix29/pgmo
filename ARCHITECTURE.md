@@ -2394,6 +2394,90 @@ Green on pg15–pg18. An ad-hoc `pg_dump --schema-only` of the fixture
 before and after the replay differed only in the lab's own `attoptions`
 (pg15, pg18) — P5.4 makes that the standing oracle.
 
+#### Whole database (`scripter_database_objects.go`, `scripter_database_order.go`)
+
+Landed P5.3, gosmo's shape: **`Scripter.ScriptDatabaseObjectList(ctx,
+ObjectScriptOptions{Kinds, Progress})`** returns a `DatabaseObjectScript` —
+`Preamble`, `Objects []ScriptedObject{Kind, Schema, Name, Table, Label,
+SQL, Note}`, `Warnings` — and `ScriptDatabaseObjects` its `String()`. CREATE
+only (`ErrInvalidRequest` for another verb, nothing sent).
+
+- **One snapshot** (`renderSnapshot`): the whole read is one transaction,
+  `SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY` first, then
+  `renderSettings`; every per-object `Script…` call and part read inside it
+  is a savepoint under that object's path. Inside the caller's
+  `InTransaction` the outer one is a savepoint too (no `SET TRANSACTION`).
+- **Items.** The family listings (`System` false, `ExtensionMember` false,
+  OID ≥ `FirstNormalObjectID`) give one item each; a table's, view's and
+  foreign table's parts are read once and split: the table's own item is
+  `tableScript` over its parts without the foreign keys, NOT VALID
+  constraints, indexes, statistics objects, rules, triggers and policies,
+  each of which is an item of its own (`addTable`, `addView`); a sequence's
+  `OWNED BY` is an item after it (`sequenceScript(q, false)` +
+  `sequenceOwnedBy`); a base type has a `CREATE TYPE name` shell item.
+  Database-wide default privileges (with `IncludePrivileges`) and event
+  triggers come last. `public` (OID 2200) only when changed
+  (`publicUnchanged`), always with `IF NOT EXISTS`.
+- **Edges** (`readOrderGraph`): every `pg_depend` row between objects ≥
+  16384, plus each part's relation or domain (`pg_attrdef`,
+  `pg_constraint`, `pg_index`, `pg_trigger`, `pg_rewrite`, `pg_policy`,
+  `pg_statistic_ext`). `fold`: an `i`, `P` or `e` edge makes its object part
+  of the other (array → element type, rowtype → relation, constraint index
+  → constraint, FK triggers → key, constraint → its constraint trigger,
+  partition index/trigger → parent's, member → extension); such objects are
+  never items. `node` maps an end to its item, else through its parts row
+  to its relation's — a table's default (`d`) or local CHECK (`c`) carried
+  as a detachable `orderPart`. Edges the other way: a sequence's `a` edge
+  goes to its `OWNED BY` item; a base type's I/O function (a function the
+  type also needs) needs the shell. An edge to an object no item creates
+  (OID ≥ 16384: an operator class, an access method …) is the item's
+  `unscripted`, described by `describeObjects` (`pg_describe_object`).
+- **Sort** (`orderGraph.sort`): Kahn's, ties by rank (pg_dump's type
+  order), schema, name with arguments, label. Stuck: `repair` walks from the
+  lowest waiting item along lowest needs to a loop; a table in it needing
+  the next only through detachable parts has them `detach`ed (`ALTER TABLE
+  ONLY … SET DEFAULT`, `ALTER TABLE … ADD CONSTRAINT`, rank after tables),
+  else the loop's lowest item stops waiting for the next, with a Warning.
+- **Write** (`script`): in order, `Kinds` filtered (excluded items still
+  ordered and still propagate a failure); an item with `unscripted`, needing
+  a noted item, or failing `ErrUnsupported` is `-- not scripted: …` with
+  `Note`; with `SchemaQualify` off each object's SQL starts with
+  `set_config('search_path', renderPath(path), false)` — `path` the schema
+  its text was rendered under (a statistics object's: its table's).
+- **Preamble**: `check_function_bodies = false` (a string-bodied SQL
+  function names tables pg_depend does not record), the literal, date,
+  interval and xml styles, and the qualifying `search_path`.
+
+Found building it (fixed in the shared builders): a CHECK constraint added
+after CREATE TABLE cannot be `ALTER TABLE ONLY` when the table has
+inheritance children (42P16) — `addConstraint` adds it without ONLY, so the
+child inherits it as it did; under `SchemaQualify` off a statistics object
+in another schema than its table was written bare into text rendered under
+the table's path, so it was created in the table's schema — `nameIn`
+qualifies it.
+
+Tests: `scripter_database_objects_internal_test.go` (sort ties, a loop
+broken with its warning, detach and its refusals, only the loop's parts
+detached, `link` over every edge shape, `addTable`'s items, `own`/`detach`
+statements, the queue's notes, propagation through excluded kinds,
+progress, bare paths, cancellation, `publicUnchanged`, `String`);
+`scripter_test.go` (`TestScriptDatabaseObjectsSnapshot`: the snapshot
+statements, savepoint inside `InTransaction`, a failed read rolled back,
+other verbs refused sending nothing). `TestLiveScriptDatabaseObjects`:
+`TestLiveScripter`'s fixture plus `loopFixture` (default and CHECK loops
+through SQL-body functions, two tables' foreign keys naming each other, a
+base type with internal I/O functions, a serial, a string-bodied function
+naming a later table, a function reading a view a view reads, a changed
+`public`, an index on an operator class) scripted whole, no Warning, one
+note (the index), the pairs that must be ordered checked; replayed as one
+multi-statement string into the database emptied and scripted again — same
+objects, order and SQL; `Kinds`; the same with `SchemaQualify` off. Green
+on pg15–pg18; sweep (`sweepScripter`, both roles) green on pg15 and pg18.
+35 mutations: 33 caught (4 after tests were tightened, 5 live only), 2
+equivalent and removed as redundant code (a part-of-a-non-table guard
+`detach` already applies; an identity-sequence skip the `i` fold already
+makes).
+
 ### Version sweep (`live_versionsweep_test.go`)
 
 gosmo's `TestLiveVersionSweep`, landed P3.8: call every read pgmo sends

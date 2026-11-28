@@ -112,7 +112,10 @@ Module `github.com/radix29/pgmo`, MIT.
   `RuleByName`, `RuleRef` in `rule.go`, the extended statistics reads
   `Table.StatisticsObjects`, `MaterializedView.StatisticsObjects`,
   `StatisticsObjectByName`, `StatisticsObjectRef` in `statistics.go`, and
-  `ScriptRule`/`ScriptStatisticsObject` in `scripter_rule.go`).
+  `ScriptRule`/`ScriptStatisticsObject` in `scripter_rule.go`; P5.3's
+  `ScriptDatabaseObjects`/`ScriptDatabaseObjectList` in
+  `scripter_database_objects.go`, its `pg_depend` order and loop repairs in
+  `scripter_database_order.go`, read in one snapshot (`renderSnapshot`)).
   The plan for pgmo *and* pgMS is
   `~/go/pgms/docs/PLAN.md` (`docs/PLAN.md` here points to it); pgmo owns
   phases P1–P6 and shares P14–P16.

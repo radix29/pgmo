@@ -593,7 +593,7 @@ func TestStatisticsStatements(t *testing.T) {
 		// A definition naming the object otherwise is left as it is.
 		{bare, st("s", "st", "CREATE STATISTICS x.y ON a, b FROM t", -1), []string{"CREATE STATISTICS x.y ON a, b FROM t"}},
 	} {
-		if got := tc.o.statisticsStatements(tc.s); !slices.Equal(got, tc.want) {
+		if got := tc.o.statisticsStatements(tc.s, tc.s.Schema); !slices.Equal(got, tc.want) {
 			t.Errorf("got  %q\nwant %q", got, tc.want)
 		}
 	}
@@ -603,11 +603,27 @@ func TestStatisticsStatements(t *testing.T) {
 	own := st("s", "st", "CREATE STATISTICS s.st ON a, b FROM s.t", -1)
 	own.Owner, own.Comment = "o", "c"
 	stats := []*StatisticsObject{member, own}
-	if got, want := all.relationStatistics(stats), []string{"CREATE STATISTICS s.st ON a, b FROM s.t"}; !slices.Equal(got, want) {
+	if got, want := all.relationStatistics(stats, "s"), []string{"CREATE STATISTICS s.st ON a, b FROM s.t"}; !slices.Equal(got, want) {
 		t.Errorf("relationStatistics = %q, want %q", got, want)
 	}
-	if got, want := all.relationStatisticsTail(stats), []string{"ALTER STATISTICS s.st OWNER TO o", "COMMENT ON STATISTICS s.st IS 'c'"}; !slices.Equal(got, want) {
+	if got, want := all.relationStatisticsTail(stats, "s"), []string{"ALTER STATISTICS s.st OWNER TO o", "COMMENT ON STATISTICS s.st IS 'c'"}; !slices.Equal(got, want) {
 		t.Errorf("relationStatisticsTail = %q, want %q", got, want)
+	}
+
+	// Bare, a statistics object outside the schema its table's text was
+	// rendered in keeps its schema: written bare, it would be created in the
+	// table's.
+	other := st("pub", "x", `CREATE STATISTICS pub.x ON a FROM t`, 1)
+	other.Owner = "o"
+	if got, want := bare.statisticsStatements(other, "S s"), []string{"CREATE STATISTICS IF NOT EXISTS pub.x ON a FROM t", "ALTER STATISTICS pub.x SET STATISTICS 1"}; !slices.Equal(got, want) {
+		t.Errorf("other schema = %q, want %q", got, want)
+	}
+	bareOwner := ScriptOptions{IncludeOwner: true}
+	if got, want := bareOwner.relationStatisticsTail([]*StatisticsObject{other}, "S s"), []string{"ALTER STATISTICS pub.x OWNER TO o", ""}; !slices.Equal(got, want) {
+		t.Errorf("other schema tail = %q, want %q", got, want)
+	}
+	if got, want := bareOwner.relationStatisticsTail([]*StatisticsObject{other}, "pub"), []string{"ALTER STATISTICS x OWNER TO o", ""}; !slices.Equal(got, want) {
+		t.Errorf("own schema tail = %q, want %q", got, want)
 	}
 }
 

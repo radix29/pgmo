@@ -342,6 +342,8 @@ var sweepReaders = map[string]string{
 	// Dependencies and search (P4.14): the four dependency reads share one
 	// reader, driven through each (sweepMustCall lists all four).
 	"readDependencies":           "Database.Dependencies",
+	"Database.readOrderGraph":    "Scripter.ScriptDatabaseObjects",
+	"Database.describeObjects":   "Scripter.ScriptDatabaseObjects",
 	"Server.DependentDatabases":  "Server.DependentDatabases",
 	"Database.Search":            "Database.Search",
 	"Database.SearchDefinitions": "Database.SearchDefinitions",
@@ -538,6 +540,11 @@ var sweepMustCall = []string{
 	"Server.DependentDatabases",
 	"Database.Search",
 	"Database.SearchDefinitions",
+
+	// The whole-database script (P5.3): its dependency and parts reads,
+	// and the description of what it does not script, by hand on the
+	// fixture.
+	"Scripter.ScriptDatabaseObjects",
 }
 
 // readHelpers are the read paths of statement.go and rows.go: every read

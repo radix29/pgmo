@@ -310,6 +310,17 @@ func (o ScriptOptions) name(schema, name string) string {
 	return pgsql.QuoteIdent(name)
 }
 
+// nameIn is name for an object of schema written into text rendered
+// under the search_path of path (renderPath): bare only when SchemaQualify
+// is off and the object is in that schema — another schema's object would
+// be created, or found, in path's.
+func (o ScriptOptions) nameIn(path, schema, name string) string {
+	if schema != path {
+		return pgsql.QualifiedName(schema, name)
+	}
+	return o.name(schema, name)
+}
+
 // owner is ALTER keyword name OWNER TO role, when o includes owners and the
 // owner is known.
 func (o ScriptOptions) owner(keyword, name, role string) string {
@@ -361,6 +372,24 @@ func (o ScriptOptions) renderPath(schema string) string {
 // catalog (roles) from fn's context go to the Server's own Querier when
 // database is another one.
 func (s *Server) renderIn(ctx context.Context, database, path string, fn func(ctx context.Context) error) error {
+	return s.renderTx(ctx, database, path, false, fn)
+}
+
+// renderSnapshot is renderIn reading one snapshot throughout: a transaction
+// of its own is REPEATABLE READ and READ ONLY, so a script made of many
+// reads — a whole database's — sees the catalog as of one moment and can
+// change nothing. Inside the caller's InTransaction it is a savepoint, as
+// renderIn's, and reads what that transaction sees.
+func (s *Server) renderSnapshot(ctx context.Context, database, path string, fn func(ctx context.Context) error) error {
+	return s.renderTx(ctx, database, path, true, fn)
+}
+
+// snapshotSettings make the render transaction renderSnapshot's: its first
+// statement, before any read takes a snapshot.
+const snapshotSettings = "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"
+
+func (s *Server) renderTx(ctx context.Context, database, path string, snapshot bool, fn func(ctx context.Context) error) error {
+	nested := txFrom(ctx, s) != nil
 	q, err := s.onDatabase(ctx, database)
 	if err != nil {
 		return err
@@ -376,6 +405,11 @@ func (s *Server) renderIn(ctx context.Context, database, path string, fn func(ct
 		_ = tx.Rollback(rctx)
 		cancel()
 	}()
+	if snapshot && !nested {
+		if _, err := s.execOn(bctx, tx, snapshotSettings, nil); err != nil {
+			return fmt.Errorf("pgmo: database %q: begin script snapshot: %w", database, err)
+		}
+	}
 	if _, err := s.execOn(bctx, tx, renderSettings, []any{path}); err != nil {
 		return fmt.Errorf("pgmo: database %q: set script read settings: %w", database, err)
 	}

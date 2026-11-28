@@ -1,0 +1,377 @@
+package pgmo
+
+import (
+	"container/heap"
+	"context"
+	"fmt"
+	"slices"
+
+	"github.com/radix29/pgmo/pgsql"
+)
+
+// ============================================================
+// Dependency order for a whole-database script (PLAN.md P5.3)
+// ============================================================
+//
+// The order comes from pg_depend's raw edges, as pg_dump's does, not from
+// Database.Dependencies' folded ones: every edge between two objects
+// created after initdb (OID >= 16384; the pinned and initdb objects are in
+// every database) is read once, and each end is mapped to the script item
+// creating it:
+//
+//   - an object with an internal ('i'), partition ('P') or extension ('e')
+//     edge is part of what that edge points to — an array type of its
+//     element type, a rowtype of its relation, a constraint's index of the
+//     constraint, a foreign key's triggers of the key, a partition's index
+//     of its parent's, a member of its extension — and is never an item of
+//     its own;
+//   - a column default, a constraint, an index, a trigger, a rule, a policy
+//     or a statistics object no item creates is its relation's (or its
+//     domain's) part: a table's CHECK constraints and defaults are written
+//     in its CREATE TABLE, a materialized view's indexes in its script;
+//   - an edge to anything else after initdb — an operator class, an access
+//     method, a publication, which pgmo does not script — makes the item
+//     needing it a note (scriptQueue), and everything needing that item in
+//     turn.
+//
+// The items are then sorted (Kahn's algorithm, ties by rank, schema and
+// name). A loop — which PostgreSQL lets exist, since CREATE OR REPLACE and
+// ALTER can close one — is repaired as pg_dump repairs it: a base type and
+// its I/O functions through a shell type created first (always: they form
+// one by construction); a table and a function its default or CHECK
+// constraint calls, which reads the table, by detaching that default or
+// constraint into an ALTER TABLE after the function; and any other loop is
+// broken at its first item, with a Warning saying the replay may fail
+// there.
+
+// FirstNormalObjectID is the first OID PostgreSQL gives an object created
+// after initdb (FirstNormalObjectId): every object below it is in every new
+// database already.
+const FirstNormalObjectID OID = 16384
+
+// orderEdgeRow is one pg_depend edge: obj depends on ref with deptype.
+type orderEdgeRow struct {
+	obj, ref ObjectAddress
+	deptype  string
+}
+
+// orderEdgesQuery reads every pg_depend edge between objects created after
+// initdb. The pin rows ('p') have objid 0 and are left out by the bound.
+const orderEdgesQuery = `SELECT oc.relname::pg_catalog.text, d.objid, d.deptype::pg_catalog.text,
+	rc.relname::pg_catalog.text, d.refobjid
+FROM pg_catalog.pg_depend d
+JOIN pg_catalog.pg_class oc ON oc.oid = d.classid
+JOIN pg_catalog.pg_class rc ON rc.oid = d.refclassid
+WHERE d.objid >= 16384 AND d.refobjid >= 16384
+ORDER BY 1, 2, 4, 5, 3`
+
+// orderPartRow is a part of a relation or domain: a column default, a
+// constraint, an index, a trigger, a rule, a policy or a statistics object,
+// with the object it belongs to. name and kind are what detaching it needs:
+// a default's column, and whether it is a generated column's expression
+// (kind "g"), which cannot be added later; a constraint's name and contype.
+type orderPartRow struct {
+	part, owner ObjectAddress
+	name, kind  string
+}
+
+// orderPartsQuery reads, for every part created after initdb, the relation
+// or domain it belongs to.
+const orderPartsQuery = `SELECT 'pg_attrdef'::pg_catalog.text, ad.oid, 'pg_class'::pg_catalog.text, ad.adrelid,
+	a.attname::pg_catalog.text, CASE WHEN a.attgenerated <> '' THEN 'g' ELSE 'd' END
+FROM pg_catalog.pg_attrdef ad
+JOIN pg_catalog.pg_attribute a ON a.attrelid = ad.adrelid AND a.attnum = ad.adnum
+WHERE ad.oid >= 16384
+UNION ALL
+SELECT 'pg_constraint', c.oid, CASE WHEN c.conrelid <> 0 THEN 'pg_class' ELSE 'pg_type' END,
+	CASE WHEN c.conrelid <> 0 THEN c.conrelid ELSE c.contypid END, c.conname::pg_catalog.text, c.contype::pg_catalog.text
+FROM pg_catalog.pg_constraint c
+WHERE c.oid >= 16384 AND (c.conrelid <> 0 OR c.contypid <> 0)
+UNION ALL
+SELECT 'pg_class', i.indexrelid, 'pg_class', i.indrelid, '', ''
+FROM pg_catalog.pg_index i WHERE i.indexrelid >= 16384
+UNION ALL
+SELECT 'pg_trigger', t.oid, 'pg_class', t.tgrelid, '', '' FROM pg_catalog.pg_trigger t WHERE t.oid >= 16384
+UNION ALL
+SELECT 'pg_rewrite', r.oid, 'pg_class', r.ev_class, '', '' FROM pg_catalog.pg_rewrite r WHERE r.oid >= 16384
+UNION ALL
+SELECT 'pg_policy', p.oid, 'pg_class', p.polrelid, '', '' FROM pg_catalog.pg_policy p WHERE p.oid >= 16384
+UNION ALL
+SELECT 'pg_statistic_ext', s.oid, 'pg_class', s.stxrelid, '', '' FROM pg_catalog.pg_statistic_ext s WHERE s.oid >= 16384
+ORDER BY 1, 2`
+
+// readOrderGraph reads the database's edges and parts, on the render
+// transaction ctx carries.
+func (d *Database) readOrderGraph(ctx context.Context) ([]orderEdgeRow, []orderPartRow, error) {
+	q, err := d.server.onDatabase(ctx, d.Name)
+	if err != nil {
+		return nil, nil, err
+	}
+	edges, err := scanRows(ctx, q, fmt.Sprintf("read the dependency order of database %q", d.Name),
+		func(scan func(...any) error) (orderEdgeRow, error) {
+			var e orderEdgeRow
+			err := scan(&e.obj.Catalog, &e.obj.OID, &e.deptype, &e.ref.Catalog, &e.ref.OID)
+			return e, err
+		}, orderEdgesQuery)
+	if err != nil {
+		return nil, nil, err
+	}
+	parts, err := scanRows(ctx, q, fmt.Sprintf("read the object parts of database %q", d.Name),
+		func(scan func(...any) error) (orderPartRow, error) {
+			var p orderPartRow
+			err := scan(&p.part.Catalog, &p.part.OID, &p.owner.Catalog, &p.owner.OID, &p.name, &p.kind)
+			return p, err
+		}, orderPartsQuery)
+	if err != nil {
+		return nil, nil, err
+	}
+	return edges, parts, nil
+}
+
+// describeObjectsQuery describes objects by catalog name and OID, in the
+// order given: what a note names an object pgmo does not script by.
+const describeObjectsQuery = `SELECT pg_catalog.pg_describe_object(c.oid, a.obj, 0)
+FROM ROWS FROM (pg_catalog.unnest($1::pg_catalog.text[]), pg_catalog.unnest($2::pg_catalog.oid[])) WITH ORDINALITY AS a(cat, obj, n)
+JOIN pg_catalog.pg_class c ON c.relname = a.cat AND c.relnamespace = 'pg_catalog'::pg_catalog.regnamespace
+ORDER BY a.n`
+
+// describeObjects is each address's pg_describe_object text, in order.
+func (d *Database) describeObjects(ctx context.Context, addrs []ObjectAddress) ([]string, error) {
+	if len(addrs) == 0 {
+		return nil, nil
+	}
+	q, err := d.server.onDatabase(ctx, d.Name)
+	if err != nil {
+		return nil, err
+	}
+	cats, oids := make([]string, len(addrs)), make([]OID, len(addrs))
+	for i, a := range addrs {
+		cats[i], oids[i] = a.Catalog, a.OID
+	}
+	return scanRows(ctx, q, fmt.Sprintf("describe objects in database %q", d.Name),
+		func(scan func(...any) error) (string, error) {
+			var s *string
+			err := scan(&s)
+			if s == nil {
+				return "", err
+			}
+			return *s, err
+		}, describeObjectsQuery, cats, oids)
+}
+
+// ------------------------------------------------------------
+// The graph
+// ------------------------------------------------------------
+
+// orderPart is a table's part whose edges the table carries: a column
+// default or a CHECK constraint written inside CREATE TABLE. A detachable
+// one can be written as an ALTER TABLE after it instead, which breaks a
+// loop through it.
+type orderPart struct {
+	name       string // the column's or the constraint's
+	constraint bool
+	detachable bool
+}
+
+// orderWait is one unmet need of an item: whole when the item itself needs
+// the other, parts when (only) these parts of it do.
+type orderWait struct {
+	whole bool
+	parts []orderPart
+}
+
+// orderGraph is the items of a database script and what each needs.
+type orderGraph struct {
+	items []*dbItem
+	// needs is, per item, the items it needs created first (by index),
+	// each with how; dependents the reverse. queued marks the items sort
+	// has made ready.
+	needs      []map[int]*orderWait
+	dependents [][]int
+	queued     []bool
+}
+
+// addItem appends it to the graph and returns its index.
+func (g *orderGraph) addItem(it *dbItem) int {
+	g.items = append(g.items, it)
+	g.needs = append(g.needs, nil)
+	g.dependents = append(g.dependents, nil)
+	g.queued = append(g.queued, false)
+	return len(g.items) - 1
+}
+
+// add records that from needs to, through part when part is set; a self
+// edge is dropped.
+func (g *orderGraph) add(from, to int, part *orderPart) {
+	if from == to {
+		return
+	}
+	if g.needs[from] == nil {
+		g.needs[from] = map[int]*orderWait{}
+	}
+	w := g.needs[from][to]
+	if w == nil {
+		w = &orderWait{}
+		g.needs[from][to] = w
+		g.dependents[to] = append(g.dependents[to], from)
+	}
+	if part == nil {
+		w.whole = true
+	} else if !slices.Contains(w.parts, *part) {
+		w.parts = append(w.parts, *part)
+	}
+}
+
+// itemHeap orders ready items by rank, schema, name, then key.
+type itemHeap struct {
+	g   *orderGraph
+	idx []int
+}
+
+func (h itemHeap) Len() int           { return len(h.idx) }
+func (h itemHeap) Less(i, j int) bool { return h.g.items[h.idx[i]].less(h.g.items[h.idx[j]]) }
+func (h itemHeap) Swap(i, j int)      { h.idx[i], h.idx[j] = h.idx[j], h.idx[i] }
+func (h *itemHeap) Push(x any)        { h.idx = append(h.idx, x.(int)) }
+func (h *itemHeap) Pop() any {
+	n := h.idx[len(h.idx)-1]
+	h.idx = h.idx[:len(h.idx)-1]
+	return n
+}
+
+// detacher makes the item writing parts of the table item t as statements
+// of their own, after it; nil when t cannot detach them.
+type detacher func(t *dbItem, parts []orderPart) *dbItem
+
+// sort orders the items so each follows what it needs, repairing loops
+// (see the file comment); warnings name each loop broken. detach splits a
+// table's parts out. The graph's needs are consumed.
+func (g *orderGraph) sort(detach detacher) ([]int, []string) {
+	h := &itemHeap{g: g}
+	push := func(i int) {
+		g.queued[i] = true
+		heap.Push(h, i)
+	}
+	for i := range g.items {
+		if len(g.needs[i]) == 0 {
+			push(i)
+		}
+	}
+	var out []int
+	var warnings []string
+	for len(out) < len(g.items) {
+		if h.Len() == 0 {
+			warnings = append(warnings, g.repair(detach, push)...)
+			continue
+		}
+		i := heap.Pop(h).(int)
+		out = append(out, i)
+		for _, d := range g.dependents[i] {
+			if _, ok := g.needs[d][i]; !ok {
+				continue
+			}
+			delete(g.needs[d], i)
+			if len(g.needs[d]) == 0 && !g.queued[d] {
+				push(d)
+			}
+		}
+	}
+	return out, warnings
+}
+
+// lowestNeed is the lowest-ordered item i still needs.
+func (g *orderGraph) lowestNeed(i int) int {
+	best := -1
+	for j := range g.needs[i] {
+		if best < 0 || g.items[j].less(g.items[best]) {
+			best = j
+		}
+	}
+	return best
+}
+
+// repair breaks one loop among the items not yet queued: it walks from the
+// lowest of them along each one's lowest need until an item repeats, which
+// closes a loop (every one of them still needs something). A table in it
+// needing the next only through detachable parts has those parts detached;
+// otherwise the loop's lowest item stops waiting for the next.
+func (g *orderGraph) repair(detach detacher, push func(int)) []string {
+	start := -1
+	for i := range g.items {
+		if !g.queued[i] && (start < 0 || g.items[i].less(g.items[start])) {
+			start = i
+		}
+	}
+	seen := map[int]int{}
+	var path []int
+	cur := start
+	for {
+		if pos, ok := seen[cur]; ok {
+			path = path[pos:]
+			break
+		}
+		seen[cur] = len(path)
+		path = append(path, cur)
+		cur = g.lowestNeed(cur)
+	}
+	next := func(k int) int { return path[(k+1)%len(path)] }
+
+	// A table whose need of the next is only detachable parts.
+	pick := -1
+	for k, i := range path {
+		w := g.needs[i][next(k)]
+		if w.whole || len(w.parts) == 0 || slices.ContainsFunc(w.parts, func(p orderPart) bool { return !p.detachable }) {
+			continue
+		}
+		if pick < 0 || g.items[i].less(g.items[path[pick]]) {
+			pick = k
+		}
+	}
+	if pick >= 0 {
+		t := path[pick]
+		parts := slices.Clone(g.needs[t][next(pick)].parts)
+		if it := detach(g.items[t], parts); it != nil {
+			n := g.addItem(it)
+			// Every need of the table through those parts is the new item's.
+			for to, w := range g.needs[t] {
+				var kept []orderPart
+				for _, p := range w.parts {
+					if slices.Contains(parts, p) {
+						g.add(n, to, nil)
+					} else {
+						kept = append(kept, p)
+					}
+				}
+				w.parts = kept
+				if !w.whole && len(w.parts) == 0 {
+					delete(g.needs[t], to)
+				}
+			}
+			g.add(n, t, nil)
+			if len(g.needs[t]) == 0 {
+				push(t)
+			}
+			return nil
+		}
+	}
+
+	// Otherwise the loop's lowest item goes first.
+	low := 0
+	for k := range path {
+		if g.items[path[k]].less(g.items[path[low]]) {
+			low = k
+		}
+	}
+	i, j := path[low], next(low)
+	delete(g.needs[i], j)
+	if len(g.needs[i]) == 0 {
+		push(i)
+	}
+	return []string{warningf("dependency loop broken: %s needs %s, which the script creates after it; the replay may fail there",
+		g.items[i].obj.Label, g.items[j].obj.Label)}
+}
+
+// warningf formats one DatabaseObjectScript warning, comment-safe: the
+// names in it are user data, and String writes it into a -- comment.
+func warningf(format string, args ...any) string {
+	return pgsql.CommentSafe(fmt.Sprintf(format, args...))
+}

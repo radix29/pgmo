@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -631,5 +632,184 @@ func TestLiveScripterRulesAndStatistics(t *testing.T) {
 	// The _RETURN rule is the view's, never a rule of its own.
 	if _, err := sc.ScriptRule(ctx, "S s", "v", "_RETURN"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("ScriptRule(_RETURN) = %v, want ErrNotFound", err)
+	}
+}
+
+// loopFixture adds to fixture what a whole-database script has to order or
+// repair (PLAN.md P5.3): a default and a CHECK constraint calling functions
+// that read their own table, two tables whose foreign keys name each
+// other, a base type and its I/O functions, a serial column's sequence, a
+// SQL function whose string body names a table created after it, a SQL-body
+// function reading a view, a changed public schema, and an index on an
+// operator class pgmo does not script.
+func (l *liveScripter) loopFixture() {
+	l.exec(l.conn,
+		`CREATE FUNCTION "S s".next_a() RETURNS integer LANGUAGE sql STABLE BEGIN ATOMIC SELECT pg_catalog.count(*)::integer FROM "S s".u; END`,
+		`ALTER TABLE "S s".u ALTER COLUMN a SET DEFAULT "S s".next_a()`,
+		`CREATE FUNCTION "S s".k_ok(k integer) RETURNS boolean LANGUAGE sql STABLE BEGIN ATOMIC SELECT k >= 0 OR EXISTS (SELECT FROM "S s".base); END`,
+		`ALTER TABLE "S s".base ADD CONSTRAINT base_k_ok CHECK ("S s".k_ok(k))`,
+		`COMMENT ON CONSTRAINT base_k_ok ON "S s".base IS 'k is fine'`,
+		`CREATE TABLE "S s".a1 (id integer PRIMARY KEY, b integer)`,
+		`CREATE TABLE "S s".b1 (id integer PRIMARY KEY, a integer REFERENCES "S s".a1)`,
+		`ALTER TABLE "S s".a1 ADD CONSTRAINT a1_b FOREIGN KEY (b) REFERENCES "S s".b1`,
+		`CREATE TYPE "S s".bt`,
+		`CREATE FUNCTION "S s".bt_in(cstring) RETURNS "S s".bt LANGUAGE internal IMMUTABLE STRICT AS 'int4in'`,
+		`CREATE FUNCTION "S s".bt_out("S s".bt) RETURNS cstring LANGUAGE internal IMMUTABLE STRICT AS 'int4out'`,
+		`CREATE TYPE "S s".bt (INPUT = "S s".bt_in, OUTPUT = "S s".bt_out, LIKE = integer)`,
+		`CREATE TABLE "S s".uses_bt (v "S s".bt)`,
+		`CREATE TABLE "S s".ser (id serial PRIMARY KEY, note text)`,
+		`CREATE TABLE "S s".zlate (z integer)`,
+		`CREATE FUNCTION "S s".aearly() RETURNS bigint LANGUAGE sql AS 'SELECT pg_catalog.count(*) FROM "S s".zlate'`,
+		`CREATE FUNCTION "S s".v_count() RETURNS bigint LANGUAGE sql BEGIN ATOMIC SELECT pg_catalog.count(*) FROM "S s".v; END`,
+		`CREATE VIEW "S s".vv AS SELECT "S s".v_count() AS n`,
+		`COMMENT ON SCHEMA public IS 'changed'`,
+		`CREATE OPERATOR CLASS "S s".int_hash FOR TYPE integer USING hash AS OPERATOR 1 =, FUNCTION 1 hashint4(integer)`,
+		`CREATE TABLE "S s".oc (a integer)`,
+		`CREATE INDEX oc_a ON "S s".oc USING hash (a "S s".int_hash)`,
+	)
+}
+
+// scriptDatabase scripts the throwaway database whole with opts.
+func (l *liveScripter) scriptDatabase(opts ScriptOptions, o ObjectScriptOptions) *DatabaseObjectScript {
+	l.t.Helper()
+	r, err := NewScripter(l.s.DatabaseRef(l.db), opts).ScriptDatabaseObjectList(l.ctx, o)
+	if err != nil {
+		l.t.Fatalf("ScriptDatabaseObjectList: %v", err)
+	}
+	return r
+}
+
+// byLabel is a database script's objects' SQL by label, the notes left out.
+func byLabel(t *testing.T, r *DatabaseObjectScript) (map[string]string, []string) {
+	t.Helper()
+	m := map[string]string{}
+	var labels []string
+	for _, o := range r.Objects {
+		if o.Note != "" {
+			continue
+		}
+		if _, dup := m[o.Label]; dup {
+			t.Errorf("%s scripted twice", o.Label)
+		}
+		m[o.Label] = o.SQL
+		labels = append(labels, o.Label)
+	}
+	return m, labels
+}
+
+// TestLiveScriptDatabaseObjects scripts the fixture database whole
+// (PLAN.md P5.3), replays the script into the database emptied — one
+// multi-statement string, so every object must come after what it needs —
+// and scripts it again: the same objects, in the same order, with the same
+// SQL. The loops are repaired (no Warning), the index on the unscripted
+// operator class is a note, and the script written with SchemaQualify off
+// replays to the same database too.
+func TestLiveScriptDatabaseObjects(t *testing.T) {
+	l := newLiveScripter(t)
+	l.fixture()
+	l.loopFixture()
+
+	var calls []int
+	total := -1
+	before := l.scriptDatabase(DefaultScriptOptions(), ObjectScriptOptions{Progress: func(done, n int) {
+		calls = append(calls, done)
+		total = n
+	}})
+	script := before.String()
+	t.Logf("script:\n%s", script)
+	if len(before.Warnings) != 0 {
+		t.Errorf("warnings: %q", before.Warnings)
+	}
+	if total != len(before.Objects) || len(calls) != total+1 || calls[0] != 0 || calls[len(calls)-1] != total {
+		t.Errorf("progress %v of %d, %d objects", calls, total, len(before.Objects))
+	}
+	idx := func(label string) int {
+		return slices.IndexFunc(before.Objects, func(o ScriptedObject) bool { return o.Label == label })
+	}
+	var notes []string
+	for _, o := range before.Objects {
+		if o.Note != "" {
+			notes = append(notes, o.Label+": "+o.Note)
+		}
+	}
+	if len(notes) != 1 || !strings.Contains(notes[0], `index "S s".oc_a: `) || !strings.Contains(notes[0], "int_hash") {
+		t.Errorf("notes = %q, want the index on the operator class alone", notes)
+	}
+	for _, c := range []struct{ first, then string }{
+		{"shell type \"S s\".bt", "function \"S s\".bt_in(cstring)"},
+		{"function \"S s\".bt_out(\"S s\".bt)", "type \"S s\".bt"},
+		{"type \"S s\".bt", "table \"S s\".uses_bt"},
+		{"table \"S s\".u", "function \"S s\".next_a()"},
+		{"function \"S s\".next_a()", "default of \"S s\".u.a"},
+		{"table \"S s\".base", "function \"S s\".k_ok(integer)"},
+		{"function \"S s\".k_ok(integer)", "constraint base_k_ok on \"S s\".base"},
+		{"sequence \"S s\".ser_id_seq", "table \"S s\".ser"},
+		{"table \"S s\".ser", "sequence \"S s\".ser_id_seq owned by"},
+		{"table \"S s\".a1", "foreign key a1_b on \"S s\".a1"},
+		{"table \"S s\".b1", "foreign key a1_b on \"S s\".a1"},
+		{"view \"S s\".v", "function \"S s\".v_count()"},
+		{"function \"S s\".v_count()", "view \"S s\".vv"},
+		{"schema \"S s\"", "extension citext"},
+		{"table \"S s\".t", "event trigger evt"},
+	} {
+		if i, j := idx(c.first), idx(c.then); i < 0 || j < 0 || i >= j {
+			t.Errorf("%s at %d, %s at %d: want the first before", c.first, i, c.then, j)
+		}
+	}
+	if !strings.Contains(script, "CREATE SCHEMA IF NOT EXISTS public;") || !strings.Contains(script, "COMMENT ON SCHEMA public IS 'changed';") {
+		t.Error("the changed public schema is not restated")
+	}
+	if strings.Contains(script, "DEFAULT \"S s\".next_a()\n") || strings.Contains(script, "CHECK (\"S s\".k_ok(k)),\n") {
+		t.Error("the default or CHECK constraint in a loop is still in CREATE TABLE")
+	}
+	beforeSQL, beforeOrder := byLabel(t, before)
+
+	// Kinds: only tables, ordered as among the rest.
+	tables := l.scriptDatabase(DefaultScriptOptions(), ObjectScriptOptions{Kinds: []ScriptedKind{ScriptedTable}})
+	var wantTables []string
+	for _, lb := range beforeOrder {
+		if strings.HasPrefix(lb, "table ") {
+			wantTables = append(wantTables, lb)
+		}
+	}
+	if _, got := byLabel(t, tables); !slices.Equal(got, wantTables) {
+		t.Errorf("Kinds table: %q, want %q", got, wantTables)
+	}
+
+	replay := func(script string) {
+		t.Helper()
+		l.recreate()
+		l.exec(l.conn, script)
+		after := l.scriptDatabase(DefaultScriptOptions(), ObjectScriptOptions{})
+		afterSQL, afterOrder := byLabel(t, after)
+		// The noted index is not in the replay, and nothing else is missing.
+		if !slices.Equal(afterOrder, beforeOrder) {
+			t.Errorf("order after replay:\n%q\nwant\n%q", afterOrder, beforeOrder)
+		}
+		for lb, sql := range beforeSQL {
+			if afterSQL[lb] != sql {
+				t.Errorf("%s after replay:\n%s\nwant\n%s", lb, afterSQL[lb], sql)
+			}
+		}
+	}
+	replay(script)
+
+	// SchemaQualify off: each object under its schema's search_path.
+	bare := DefaultScriptOptions()
+	bare.SchemaQualify = false
+	l.recreate()
+	l.fixture()
+	l.loopFixture()
+	bareScript := l.scriptDatabase(bare, ObjectScriptOptions{}).String()
+	if !strings.Contains(bareScript, "SELECT pg_catalog.set_config('search_path', '\"S s\", pg_catalog, pg_temp', false);\n\nCREATE TABLE t (") {
+		t.Errorf("bare script does not set the path before CREATE TABLE t")
+	}
+	replay(bareScript)
+
+	// Only CREATE.
+	drop := DefaultScriptOptions()
+	drop.Verb = ScriptDrop
+	if _, err := NewScripter(l.s.DatabaseRef(l.db), drop).ScriptDatabaseObjects(l.ctx, ObjectScriptOptions{}); !errors.Is(err, ErrInvalidRequest) {
+		t.Errorf("ScriptDrop: %v, want ErrInvalidRequest", err)
 	}
 }

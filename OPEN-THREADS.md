@@ -71,7 +71,7 @@ gaps of P5.1 (`ARCHITECTURE.md` § Scripter):
   SESSION AUTHORIZATION); nor is a membership's `GRANTED BY`.
 - **Database-wide default privileges** (`ALTER DEFAULT PRIVILEGES` without
   `IN SCHEMA`) are in no single-object script: P5.3's whole-database
-  script, or a security script, writes them.
+  script writes them (`ScriptedDefaultPrivileges`).
 - **Not DDL**: role passwords (a note), a user mapping's `password` option
   (`PasswordPlaceholder`), a sequence's current value, extension
   configuration tables' rows.
@@ -83,7 +83,36 @@ gaps of P5.1 (`ARCHITECTURE.md` § Scripter):
   stay qualified, and so does a rule's relation (`pg_get_ruledef` without
   `pretty` always qualifies it; pretty mode would also change its layout).
 - **One object per read**: each `Script…` reads its object's parts one
-  statement each; P5.3 wants them batched over many tables (§ Tables).
+  statement each, and P5.3's whole-database script calls them per object
+  (each a savepoint of its snapshot transaction: ~8 round trips a table).
+  Batch the part reads over every table of a database when a large one
+  shows it (§ Tables).
+
+## Whole-database script: what P5.3 left
+
+`Scripter.ScriptDatabaseObjectList` (`ARCHITECTURE.md` § Scripter). Loops
+repaired: a base type and its I/O functions (shell first), a table's
+default or CHECK constraint and a function reading the table (detached to
+an ALTER TABLE). Left, each broken with a Warning — the replay then fails
+at the object named:
+
+- **A view and a SQL-body function reading each other** (`CREATE OR
+  REPLACE FUNCTION` after the view): `pg_dump` creates a dummy view
+  (`SELECT NULL::type AS col …`) and replaces it later; not done.
+- **A range type with a `CANONICAL` function** (C only): no shell is
+  written for it, as for a base type.
+- **A domain's CHECK constraint calling a function that takes the domain**:
+  not detached (`ALTER DOMAIN … ADD CONSTRAINT` would do it).
+- **Only CREATE.** No DROP (reverse order) or DROP AND CREATE form.
+- **Not scripted**: operator classes and families, access methods,
+  conversions, transforms, publications, subscriptions, security labels —
+  an object needing one is a note, as is everything needing that; the
+  database's own comment, ACL and settings (`ScriptDatabase`), roles and
+  tablespaces (`ServerScripter`). A dropped `public` schema is not
+  restated: the replay's database has one.
+- **A materialized view is written `WITH DATA` when populated** (its own
+  script's rule), so the replay runs its query; `pg_dump --schema-only`
+  writes `WITH NO DATA`. P5.4 decides.
 
 ## Per-database pools: accepted limits
 
@@ -617,7 +646,7 @@ Seen again 2026-11-21 during P4.1 (2 of 8 runs under `-race`).
   (`pg_publication_rel`, `pg_publication_namespace`: automatic edges to two
   owners — they come back as dependents of the table and the
   publication), extended statistics (an object of its own with a name).
-- **Dependency order for scripting** (P5.3) needs raw edges, not folded
-  ones — `pg_dump`'s own sort; P5 adds its read.
+- **Dependency order for scripting** is P5.3's own raw `pg_depend` read
+  (`readOrderGraph`), not these folded edges.
 - **`REASSIGN OWNED`/`DROP OWNED` take names only** — no `CURRENT_USER`
   keyword, as grantees (§ Privilege writes).
