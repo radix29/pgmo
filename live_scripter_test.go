@@ -198,6 +198,15 @@ func (l *liveScripter) fixture() {
 		`GRANT SELECT, INSERT ON "S s".t TO `+own2,
 		`GRANT UPDATE (name) ON "S s".t TO `+own2+` WITH GRANT OPTION`,
 		`REVOKE TRUNCATE ON "S s".t FROM `+own,
+		`CREATE RULE "t neg" AS ON UPDATE TO "S s".t WHERE new.n < 0 DO ALSO UPDATE "S s".parent SET label = 'neg' WHERE id = new.parent_id`,
+		`CREATE RULE t_del AS ON DELETE TO "S s".t WHERE old.name = 'keep' DO INSTEAD NOTHING`,
+		`ALTER TABLE "S s".t DISABLE RULE t_del`,
+		`COMMENT ON RULE "t neg" ON "S s".t IS 'rule''s'`,
+		`CREATE STATISTICS "S s"."St 1" (ndistinct, mcv) ON name, n FROM "S s".t`,
+		`ALTER STATISTICS "S s"."St 1" SET STATISTICS 300`,
+		`ALTER STATISTICS "S s"."St 1" OWNER TO `+own2,
+		`COMMENT ON STATISTICS "S s"."St 1" IS 'stats'`,
+		`CREATE STATISTICS public.t_expr ON (n * 2), p FROM "S s".t`,
 		`CREATE UNLOGGED TABLE "S s".u (a int)`,
 		`CREATE TABLE "S s".meas (at date NOT NULL, v int, CONSTRAINT meas_v CHECK (v > 0)) PARTITION BY RANGE (at)`,
 		`CREATE INDEX meas_at ON "S s".meas (at)`,
@@ -207,8 +216,10 @@ func (l *liveScripter) fixture() {
 		`CREATE VIEW "S s".v WITH (security_barrier = true) AS SELECT id, name FROM "S s".t WHERE n > 0 WITH LOCAL CHECK OPTION`,
 		`ALTER VIEW "S s".v ALTER COLUMN name SET DEFAULT 'dflt'`,
 		`COMMENT ON COLUMN "S s".v.id IS 'view id'`,
+		`CREATE RULE v_ins AS ON INSERT TO "S s".v DO INSTEAD INSERT INTO "S s".t (name) VALUES (new.name)`,
 		`CREATE MATERIALIZED VIEW "S s".mv AS SELECT id, "S s".add1(id) AS a FROM "S s".t WITH NO DATA`,
 		`CREATE UNIQUE INDEX mv_id ON "S s".mv (id)`,
+		`CREATE STATISTICS "S s".mv_st ON id, a FROM "S s".mv`,
 		`CREATE FOREIGN DATA WRAPPER fdw OPTIONS (debug 'true')`,
 		`CREATE SERVER srv TYPE 'x' VERSION '1' FOREIGN DATA WRAPPER fdw OPTIONS (host 'h')`,
 		`GRANT USAGE ON FOREIGN SERVER srv TO `+own2,
@@ -519,5 +530,106 @@ func TestLiveScripterInTransaction(t *testing.T) {
 	})
 	if err == nil || err.Error() != "roll back" {
 		t.Errorf("InTransaction = %v", err)
+	}
+}
+
+// TestLiveScripterRulesAndStatistics scripts a rule and a statistics object
+// alone (PLAN.md P5.2): each script restates the server's definition, its
+// state, owner and comment; DROP AND CREATE runs in place and scripts the
+// object back unchanged; ScriptAlter writes CREATE OR REPLACE RULE; with
+// SchemaQualify off the statistics object's name is written bare.
+func TestLiveScripterRulesAndStatistics(t *testing.T) {
+	l := newLiveScripter(t)
+	l.fixture()
+	sc := NewScripter(l.s.DatabaseRef(l.db), DefaultScriptOptions())
+	ctx := l.ctx
+	objs := []scripted{
+		{"rule t neg", func(sc *Scripter) (string, error) { return sc.ScriptRule(ctx, "S s", "t", "t neg") }},
+		{"rule t_del", func(sc *Scripter) (string, error) { return sc.ScriptRule(ctx, "S s", "t", "t_del") }},
+		{"rule v_ins", func(sc *Scripter) (string, error) { return sc.ScriptRule(ctx, "S s", "v", "v_ins") }},
+		{"statistics St 1", func(sc *Scripter) (string, error) { return sc.ScriptStatisticsObject(ctx, "S s", "St 1") }},
+		{"statistics t_expr", func(sc *Scripter) (string, error) { return sc.ScriptStatisticsObject(ctx, "public", "t_expr") }},
+		{"statistics mv_st", func(sc *Scripter) (string, error) { return sc.ScriptStatisticsObject(ctx, "S s", "mv_st") }},
+	}
+	before := l.scriptAll(objs, DefaultScriptOptions())
+	for i, want := range []string{
+		"CREATE RULE \"t neg\" AS\n    ON UPDATE TO \"S s\".t\n   WHERE (new.n < (0)::numeric) DO  UPDATE \"S s\".parent SET label = 'neg'::text\n  WHERE (parent.id = new.parent_id);\n\n" +
+			"COMMENT ON RULE \"t neg\" ON \"S s\".t IS 'rule''s';\n",
+		"ALTER TABLE \"S s\".t DISABLE RULE t_del;\n",
+		"ON INSERT TO \"S s\".v DO INSTEAD  INSERT INTO \"S s\".t (name)",
+		"CREATE STATISTICS \"S s\".\"St 1\" (ndistinct, mcv) ON name, n FROM \"S s\".t;\n\n" +
+			"ALTER STATISTICS \"S s\".\"St 1\" SET STATISTICS 300;\n\n" +
+			"ALTER STATISTICS \"S s\".\"St 1\" OWNER TO " + pgsql.QuoteIdent(l.own2) + ";\n\n" +
+			"COMMENT ON STATISTICS \"S s\".\"St 1\" IS 'stats';\n",
+		"CREATE STATISTICS public.t_expr ON p, (n * 2::numeric) FROM \"S s\".t;\n",
+		"CREATE STATISTICS \"S s\".mv_st ON id, a FROM \"S s\".mv;\n",
+	} {
+		if !strings.Contains(before[i], want) {
+			t.Errorf("%s: script lacks %q:\n%s", objs[i].what, want, before[i])
+		}
+	}
+
+	// A table's, a view's and a materialized view's own scripts carry them.
+	for _, c := range []struct {
+		script func() (string, error)
+		want   []string
+	}{
+		{func() (string, error) { return sc.ScriptTable(ctx, "S s", "t") },
+			[]string{"CREATE RULE \"t neg\"", "CREATE RULE t_del", "DISABLE RULE t_del", `COMMENT ON RULE "t neg"`,
+				`CREATE STATISTICS "S s"."St 1"`, "CREATE STATISTICS public.t_expr", `COMMENT ON STATISTICS "S s"."St 1"`}},
+		{func() (string, error) { return sc.ScriptView(ctx, "S s", "v") }, []string{"CREATE RULE v_ins"}},
+		{func() (string, error) { return sc.ScriptMaterializedView(ctx, "S s", "mv") }, []string{`CREATE STATISTICS "S s".mv_st`}},
+	} {
+		got, err := c.script()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, w := range c.want {
+			if !strings.Contains(got, w) {
+				t.Errorf("script lacks %q:\n%s", w, got)
+			}
+		}
+	}
+
+	// DROP AND CREATE in place, then scripted back unchanged.
+	dc := DefaultScriptOptions()
+	dc.Verb, dc.IfExists = ScriptDropAndCreate, true
+	for i, s := range l.scriptAll(objs, dc) {
+		if !strings.HasPrefix(s, "DROP ") {
+			t.Errorf("%s: DROP AND CREATE does not start with the DROP:\n%s", objs[i].what, s)
+		}
+		l.exec(l.conn, s)
+	}
+	for i, s := range l.scriptAll(objs, DefaultScriptOptions()) {
+		if s != before[i] {
+			t.Errorf("%s: script after DROP AND CREATE differs:\nbefore:\n%s\nafter:\n%s", objs[i].what, before[i], s)
+		}
+	}
+
+	// ScriptAlter replaces a rule in place.
+	alter := DefaultScriptOptions()
+	alter.Verb = ScriptAlter
+	s, err := NewScripter(sc.Database(), alter).ScriptRule(ctx, "S s", "v", "v_ins")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(s, "CREATE OR REPLACE RULE v_ins AS") {
+		t.Errorf("ScriptAlter rule:\n%s", s)
+	}
+	l.exec(l.conn, s)
+
+	// Bare names, IF NOT EXISTS: run over the object in place.
+	bare := ScriptOptions{IfNotExists: true}
+	if s, err = NewScripter(sc.Database(), bare).ScriptStatisticsObject(ctx, "S s", "St 1"); err != nil {
+		t.Fatal(err)
+	}
+	if want := "CREATE STATISTICS IF NOT EXISTS \"St 1\" (ndistinct, mcv) ON name, n FROM t;\n"; !strings.HasPrefix(s, want) {
+		t.Errorf("bare statistics script:\n%s\nwant prefix %q", s, want)
+	}
+	l.exec(l.conn, `SET search_path = "S s"`, s, "RESET search_path")
+
+	// The _RETURN rule is the view's, never a rule of its own.
+	if _, err := sc.ScriptRule(ctx, "S s", "v", "_RETURN"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("ScriptRule(_RETURN) = %v, want ErrNotFound", err)
 	}
 }

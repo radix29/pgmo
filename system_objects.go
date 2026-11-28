@@ -93,6 +93,8 @@ const (
 
 	catalogForeignDataWrapper catalogTable = "pg_catalog.pg_foreign_data_wrapper" // foreign data wrappers
 	catalogForeignServer      catalogTable = "pg_catalog.pg_foreign_server"       // foreign servers
+
+	catalogStatisticExt catalogTable = "pg_catalog.pg_statistic_ext" // extended statistics objects
 )
 
 // extensionMembership is the condition on pg_depend d that it is the row

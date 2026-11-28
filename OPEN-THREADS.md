@@ -57,8 +57,9 @@ gaps of P5.1 (`ARCHITECTURE.md` § Scripter):
   type's default, `attcompression`, per-column `attoptions`, replica
   identity, the table access method, typed tables (`OF type`), an identity
   column's sequence options (`START`, `INCREMENT` … in `GENERATED … AS
-  IDENTITY (…)`), rules, extended statistics, security labels, a database's
-  ACL (`datacl`), view column options.
+  IDENTITY (…)`), a foreign table's extended statistics objects (read on
+  tables and materialized views only), security labels, a database's ACL
+  (`datacl`), view column options.
 - **18's NOT NULL constraints** are written as the column's `NOT NULL`:
   their names (when not the default `t_c_not_null`), `NO INHERIT` and `NOT
   VALID` are lost. Likewise a domain's (17+).
@@ -79,7 +80,8 @@ gaps of P5.1 (`ARCHITECTURE.md` § Scripter):
 - **`SchemaQualify` off** writes the object's own name bare and renders
   server text with its schema first on the path; names pgmo builds from
   the catalog (a column's type, a foreign key's table, a cast's types)
-  stay qualified.
+  stay qualified, and so does a rule's relation (`pg_get_ruledef` without
+  `pretty` always qualifies it; pretty mode would also change its layout).
 - **One object per read**: each `Script…` reads its object's parts one
   statement each; P5.3 wants them batched over many tables (§ Tables).
 

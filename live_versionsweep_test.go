@@ -699,6 +699,48 @@ func sweepTables(sw *sweep, db *Database) {
 		}
 		return err
 	})
+	sw.call("Table.Rules(app.parent)", func(ctx context.Context) error {
+		t, err := byName(ctx, "parent")
+		if err != nil {
+			return err
+		}
+		rs, err := t.Rules(ctx)
+		if err == nil && len(rs) != 0 {
+			err = fmt.Errorf("%d rules: want none", len(rs))
+		}
+		return err
+	})
+	checkStats := func(s *StatisticsObject) error {
+		if s.OID == 0 || s.Schema != "app" || s.Name != "parent_stats" || s.Owner == "" || s.Origin != (Origin{}) ||
+			s.Table != (ObjectName{"app", "parent"}) || s.TableKind != RelationTable ||
+			!slices.Equal(s.Columns, []string{"id", "amount"}) || s.Expressions != nil || s.StatisticsTarget != -1 ||
+			len(s.Kinds) != 3 || !strings.HasPrefix(s.Definition, "CREATE STATISTICS app.parent_stats ON id, amount FROM ") ||
+			s.Database() != db {
+			return fmt.Errorf("%+v: want app.parent_stats ON id, amount FROM app.parent, every kind", s)
+		}
+		return nil
+	}
+	sw.call("Table.StatisticsObjects(app.parent)", func(ctx context.Context) error {
+		t, err := byName(ctx, "parent")
+		if err != nil {
+			return err
+		}
+		ss, err := t.StatisticsObjects(ctx)
+		if err != nil {
+			return err
+		}
+		if len(ss) != 1 {
+			return fmt.Errorf("%d statistics objects, want parent_stats alone", len(ss))
+		}
+		return checkStats(ss[0])
+	})
+	sw.call("Database.StatisticsObjectByName(app.parent_stats)", func(ctx context.Context) error {
+		s, err := db.StatisticsObjectByName(ctx, "app", "parent_stats")
+		if err != nil {
+			return err
+		}
+		return checkStats(s)
+	})
 	sw.call("Table.Children(app.part)", func(ctx context.Context) error {
 		t, err := byName(ctx, "part")
 		if err != nil {
@@ -725,9 +767,18 @@ func sweepTables(sw *sweep, db *Database) {
 
 // sweepViews drives the view and materialized view reads with an assertion
 // on their rows: both listings narrowed to app, both by-name reads, and each
-// part read on app.parent_names and app.parent_totals.
+// part read on app.parent_names and app.parent_totals, rules and statistics
+// objects included.
 func sweepViews(sw *sweep, db *Database) {
 	app := ObjectFilter{Schema: []TextCriterion{{TextEquals, "app"}}}
+	checkRule := func(r *Rule) error {
+		if r.OID == 0 || r.Schema != "app" || r.Table != "parent_names" || r.TableKind != RelationView ||
+			r.Name != "parent_names_insert" || r.Event != RuleInsert || !r.Instead || r.Enabled != TriggerEnabledOrigin ||
+			!strings.HasPrefix(r.Definition, "CREATE RULE parent_names_insert AS") || r.Database() != db {
+			return fmt.Errorf("%+v: want app.parent_names' INSERT rule, DO INSTEAD", r)
+		}
+		return nil
+	}
 	sw.call("Database.Views(app)", func(ctx context.Context) error {
 		vs, err := db.Views(ctx, app)
 		if err == nil && (len(vs) != 1 || vs[0].Name != "parent_names") {
@@ -754,6 +805,27 @@ func sweepViews(sw *sweep, db *Database) {
 			err = fmt.Errorf("%d columns: want id, name app.citext", len(cs))
 		}
 		return err
+	})
+	sw.call("View.Rules(app.parent_names)", func(ctx context.Context) error {
+		v, err := db.ViewByName(ctx, "app", "parent_names")
+		if err != nil {
+			return err
+		}
+		rs, err := v.Rules(ctx)
+		if err != nil {
+			return err
+		}
+		if len(rs) != 1 {
+			return fmt.Errorf("%d rules, want parent_names_insert alone (not _RETURN)", len(rs))
+		}
+		return checkRule(rs[0])
+	})
+	sw.call("Database.RuleByName(app.parent_names.parent_names_insert)", func(ctx context.Context) error {
+		r, err := db.RuleByName(ctx, "app", "parent_names", "parent_names_insert")
+		if err != nil {
+			return err
+		}
+		return checkRule(r)
 	})
 	sw.call("Database.MaterializedViews(app)", func(ctx context.Context) error {
 		ms, err := db.MaterializedViews(ctx, app)
@@ -788,6 +860,17 @@ func sweepViews(sw *sweep, db *Database) {
 		xs, err := m.Indexes(ctx)
 		if err == nil && (len(xs) != 1 || xs[0].Name != "parent_totals_n" || !xs[0].Unique) {
 			err = fmt.Errorf("%d indexes: want the unique parent_totals_n", len(xs))
+		}
+		return err
+	})
+	sw.call("MaterializedView.StatisticsObjects(app.parent_totals)", func(ctx context.Context) error {
+		m, err := db.MaterializedViewByName(ctx, "app", "parent_totals")
+		if err != nil {
+			return err
+		}
+		ss, err := m.StatisticsObjects(ctx)
+		if err == nil && len(ss) != 0 {
+			err = fmt.Errorf("%d statistics objects: want none", len(ss))
 		}
 		return err
 	})

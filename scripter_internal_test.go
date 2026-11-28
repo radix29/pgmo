@@ -551,3 +551,77 @@ func TestIsWindowsAbsolute(t *testing.T) {
 		}
 	}
 }
+
+func TestRuleStatements(t *testing.T) {
+	def := "CREATE RULE r AS\n    ON INSERT TO s.t DO INSTEAD NOTHING;"
+	body := "CREATE RULE r AS\n    ON INSERT TO s.t DO INSTEAD NOTHING"
+	for _, tc := range []struct {
+		r         Rule
+		orReplace bool
+		want      []string
+	}{
+		{Rule{Name: "r", Definition: def, Enabled: TriggerEnabledOrigin}, false, []string{body}},
+		{Rule{Name: "r", Definition: def + "\n", Enabled: TriggerDisabled}, true,
+			[]string{"CREATE OR REPLACE RULE r AS\n    ON INSERT TO s.t DO INSTEAD NOTHING", "ALTER TABLE t DISABLE RULE r"}},
+		{Rule{Name: "R r", Definition: def, Enabled: TriggerEnabledReplica}, false,
+			[]string{body, `ALTER TABLE t ENABLE REPLICA RULE "R r"`}},
+		{Rule{Name: "r", Definition: def, Enabled: TriggerEnabledAlways}, false,
+			[]string{body, "ALTER TABLE t ENABLE ALWAYS RULE r"}},
+	} {
+		if got := ruleStatements(&tc.r, "t", tc.orReplace); !slices.Equal(got, tc.want) {
+			t.Errorf("got  %q\nwant %q", got, tc.want)
+		}
+	}
+}
+
+func TestStatisticsStatements(t *testing.T) {
+	st := func(schema, name, def string, target int) *StatisticsObject {
+		return &StatisticsObject{Schema: schema, Name: name, Definition: def, StatisticsTarget: target}
+	}
+	q := ScriptOptions{SchemaQualify: true}
+	bare := ScriptOptions{IfNotExists: true}
+	for _, tc := range []struct {
+		o    ScriptOptions
+		s    *StatisticsObject
+		want []string
+	}{
+		{q, st("s", "st", "CREATE STATISTICS s.st ON a, b FROM s.t", -1), []string{"CREATE STATISTICS s.st ON a, b FROM s.t"}},
+		{q, st("s", "st", "CREATE STATISTICS s.st (mcv) ON a, (a + b) FROM s.t", 0),
+			[]string{"CREATE STATISTICS s.st (mcv) ON a, (a + b) FROM s.t", "ALTER STATISTICS s.st SET STATISTICS 0"}},
+		{bare, st("S s", "St", `CREATE STATISTICS "S s"."St" ON a, b FROM t`, 500),
+			[]string{`CREATE STATISTICS IF NOT EXISTS "St" ON a, b FROM t`, `ALTER STATISTICS "St" SET STATISTICS 500`}},
+		// A definition naming the object otherwise is left as it is.
+		{bare, st("s", "st", "CREATE STATISTICS x.y ON a, b FROM t", -1), []string{"CREATE STATISTICS x.y ON a, b FROM t"}},
+	} {
+		if got := tc.o.statisticsStatements(tc.s); !slices.Equal(got, tc.want) {
+			t.Errorf("got  %q\nwant %q", got, tc.want)
+		}
+	}
+	all := DefaultScriptOptions()
+	member := st("s", "m", "CREATE STATISTICS s.m ON a, b FROM s.t", -1)
+	member.Extension = "e"
+	own := st("s", "st", "CREATE STATISTICS s.st ON a, b FROM s.t", -1)
+	own.Owner, own.Comment = "o", "c"
+	stats := []*StatisticsObject{member, own}
+	if got, want := all.relationStatistics(stats), []string{"CREATE STATISTICS s.st ON a, b FROM s.t"}; !slices.Equal(got, want) {
+		t.Errorf("relationStatistics = %q, want %q", got, want)
+	}
+	if got, want := all.relationStatisticsTail(stats), []string{"ALTER STATISTICS s.st OWNER TO o", "COMMENT ON STATISTICS s.st IS 'c'"}; !slices.Equal(got, want) {
+		t.Errorf("relationStatisticsTail = %q, want %q", got, want)
+	}
+}
+
+func TestRuleEventAndStatisticsKindStrings(t *testing.T) {
+	for e, want := range map[RuleEvent]string{RuleSelect: "SELECT", RuleUpdate: "UPDATE", RuleInsert: "INSERT",
+		RuleDelete: "DELETE", "9": `RuleEvent("9")`} {
+		if got := e.String(); got != want {
+			t.Errorf("RuleEvent(%q) = %q, want %q", string(e), got, want)
+		}
+	}
+	for k, want := range map[StatisticsKind]string{StatisticsNDistinct: "ndistinct", StatisticsDependencies: "dependencies",
+		StatisticsMCV: "mcv", StatisticsExpressions: "expressions", "x": `StatisticsKind("x")`} {
+		if got := k.String(); got != want {
+			t.Errorf("StatisticsKind(%q) = %q, want %q", string(k), got, want)
+		}
+	}
+}

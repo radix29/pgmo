@@ -17,9 +17,11 @@ import (
 // reads of it. It only reads: the script is returned as text, never run.
 //
 // Where the server renders a part itself (pg_get_viewdef, pg_get_functiondef,
-// pg_get_indexdef, pg_get_constraintdef, pg_get_triggerdef, pg_get_expr) the
-// script uses that text; the rest — a table's columns, a type, a role, a
-// grant — is built from the catalog fields (PLAN.md P5.2).
+// pg_get_indexdef, pg_get_constraintdef, pg_get_triggerdef, pg_get_ruledef,
+// pg_get_statisticsobjdef, pg_get_partkeydef, pg_get_expr) the script uses
+// that text; the rest — a table's columns, a type, a role, a grant, a
+// policy — is built from the catalog fields, PostgreSQL having no function
+// rendering it (PLAN.md P5.2).
 //
 // That text follows the session: a name the session's search_path finds is
 // left unqualified, a string literal is written for its
@@ -46,8 +48,8 @@ const (
 	// re-runnable form.
 	ScriptDropAndCreate
 	// ScriptAlter writes CREATE OR REPLACE for the kinds PostgreSQL restates
-	// whole that way — views, functions, procedures, aggregates, triggers
-	// and procedural languages — and falls back to ScriptCreate for every
+	// whole that way — views, functions, procedures, aggregates, triggers,
+	// rules and procedural languages — and falls back to ScriptCreate for every
 	// other kind, which has no statement restating the whole object.
 	ScriptAlter
 )
@@ -86,7 +88,8 @@ type ScriptOptions struct {
 	IncludeOwner bool
 
 	// IncludeComments writes COMMENT ON for the object and its parts
-	// (columns, constraints, indexes, triggers, policies) that have one.
+	// (columns, constraints, indexes, triggers, policies, rules, statistics
+	// objects) that have one.
 	IncludeComments bool
 
 	// IncludePrivileges writes the GRANT and REVOKE statements turning the
@@ -101,7 +104,8 @@ type ScriptOptions struct {
 
 	// IfNotExists writes CREATE … IF NOT EXISTS where PostgreSQL's CREATE
 	// has it — a schema, table, foreign table, sequence, index, materialized
-	// view, extension, collation, foreign server, user mapping. Other kinds'
+	// view, statistics object, extension, collation, foreign server, user
+	// mapping. Other kinds'
 	// CREATE is written unguarded: PostgreSQL has no such form for them.
 	// What follows the CREATE (owner, comments, grants) runs either way and
 	// restates the object as it was read.

@@ -1541,6 +1541,8 @@ none:
 | `Indexes` → `[]*Index` | `pg_index` + `pg_class`, `pg_am`, `pg_constraint`, `pg_tablespace`, `pg_inherits` | `pg_get_indexdef` (table always qualified); `KeyColumns`/`IncludedColumns` per column from `pg_get_indexdef(oid, k, true)` over `indnkeyatts`/`indnatts`; `Predicate`; `Valid`; `NullsNotDistinct` (15); `Constraint` it enforces; `Parent`, the partitioned index a partition's is attached to (P5.1) |
 | `Triggers` → `[]*Trigger` | `pg_trigger` (`NOT tgisinternal`) + `pg_proc` | the trigger family's read keyed by the table's OID (§ Triggers and event triggers) |
 | `Policies` → `[]*Policy` | `pg_policy` | `Schema`/`Table` (the table's), `Command`, `Permissive`, `Roles` in stored order (PUBLIC `""`), `Using`/`WithCheck`; one by name: `Database.PolicyByName(schema, table, name)`, `PolicyRef` (P4.13.4) |
+| `Rules` → `[]*Rule` (`rule.go`, P5.2) | `pg_rewrite` (`ev_type <> '1'`: a view's `_RETURN` rule is its definition) | `Event` (`RuleEvent`), `Instead`, `Enabled` in a trigger's codes (`TriggerEnabled`), `Definition` = `pg_get_ruledef` (relation always qualified, `;` included), the relation's `Origin`; also `View.Rules`; one by name: `Database.RuleByName(schema, table, name)`, `RuleRef` |
+| `StatisticsObjects` → `[]*StatisticsObject` (`statistics.go`, P5.2) | `pg_statistic_ext` | its own `Schema`/`Name`/`Owner`/`Origin` (`catalogStatisticExt`), `Table`, `Kinds` (`StatisticsKind`), `Columns` by `stxkeys` order, `Expressions` (`pg_get_statisticsobjdef_expressions`), `StatisticsTarget` `COALESCE(stxstattarget, -1)` (`int4` 15–16, nullable `int2` 17+), `Definition` = `pg_get_statisticsobjdef` (its own name always qualified); also `MaterializedView.StatisticsObjects`; one by name: `Database.StatisticsObjectByName(schema, name)`, `StatisticsObjectRef` |
 | `Children` → `[]ChildTable` | `pg_inherits` (`inhparent = oid`) | direct only; `Kind` may be a foreign table; `PartitionBound`, `DetachPending` |
 | `Size` → `TableSize` | `pg_table_size`, `pg_indexes_size`, `pg_total_relation_size` | on demand (stats files); any role may call them; 0 for a partitioned table; a dropped table is `ErrNotFound` |
 
@@ -2312,9 +2314,10 @@ operator's operand types, a table's part by table and name.
 | Method | Writes |
 |---|---|
 | `ScriptSchema` | `CREATE SCHEMA`; default privileges `IN SCHEMA` |
-| `ScriptTable` | `CREATE TABLE` (columns through `ColumnSpec.definition`, validated non-FK constraints inline, `INHERITS` / `PARTITION OF … FOR VALUES`, `PARTITION BY`, `WITH`, `TABLESPACE`); then FKs and `NOT VALID` constraints as `ALTER TABLE [ONLY] … ADD CONSTRAINT`, `SET STATISTICS`, indexes, `CLUSTER ON`, RLS and policies, triggers and their state, column ACLs |
-| `ScriptView`, `ScriptMaterializedView`, `ScriptForeignTable` | `CREATE [OR REPLACE] VIEW … AS` `pg_get_viewdef`; column defaults; `WITH [NO] DATA` by `Populated`; FDW `OPTIONS` per column and table |
-| `ScriptIndex`, `ScriptConstraint`, `ScriptTrigger`, `ScriptPolicy` | one part of a table (`ErrInvalidRequest` for a constraint's or an attached index, an inherited constraint, a partition's copy of a trigger) |
+| `ScriptTable` | `CREATE TABLE` (columns through `ColumnSpec.definition`, validated non-FK constraints inline, `INHERITS` / `PARTITION OF … FOR VALUES`, `PARTITION BY`, `WITH`, `TABLESPACE`); then FKs and `NOT VALID` constraints as `ALTER TABLE [ONLY] … ADD CONSTRAINT`, `SET STATISTICS`, indexes, `CLUSTER ON`, statistics objects, RLS and policies, triggers and their state, rules and their state, column ACLs |
+| `ScriptView`, `ScriptMaterializedView`, `ScriptForeignTable` | `CREATE [OR REPLACE] VIEW … AS` `pg_get_viewdef`; column defaults; a view's triggers and rules; `WITH [NO] DATA` by `Populated`, a materialized view's indexes and statistics objects; FDW `OPTIONS` per column and table |
+| `ScriptIndex`, `ScriptConstraint`, `ScriptTrigger`, `ScriptPolicy`, `ScriptRule` | one part of a table (`ErrInvalidRequest` for a constraint's or an attached index, an inherited constraint, a partition's copy of a trigger); a rule on a table or view (`scripter_rule.go`): `pg_get_ruledef` without its `;`, `OR REPLACE` under `ScriptAlter`, `ENABLE`/`DISABLE RULE` |
+| `ScriptStatisticsObject` | `pg_get_statisticsobjdef`, its name rewritten as the options write it (`IF NOT EXISTS` spliced after the keyword), `ALTER STATISTICS … SET STATISTICS` for a target ≥ 0, owner, comment; an extension's member left out of its table's script |
 | `ScriptFunction`, `ScriptProcedure`, `ScriptAggregate` | `pg_get_functiondef` (its `OR REPLACE` kept only under `ScriptAlter`); `CREATE AGGREGATE` from `pg_aggregate`, each option only when not the default |
 | `ScriptSequence`, `ScriptType`, `ScriptDomain` | every option stated; `OWNED BY` as `ALTER SEQUENCE`; enum, composite, range, base and shell types; domain constraints `pg_get_constraintdef`, `NOT VALID` ones after |
 | `ScriptExtension`, `ScriptEventTrigger`, `ScriptCollation`, `ScriptTextSearch{Parser,Template,Dictionary,Configuration}`, `ScriptLanguage`, `ScriptCast`, `ScriptOperator`, `ScriptForeignDataWrapper`, `ScriptForeignServer`, `ScriptUserMapping` | built from the P4.9–P4.12 fields |
@@ -2325,7 +2328,14 @@ operator's operand types, a table's part by table and name.
   rest: owner, comments, ACL, a table's parts); DROP alone; DROP AND CREATE
   — an error writing the CREATE discards the DROP; ALTER = `CREATE OR
   REPLACE` for views, functions, procedures, aggregates, triggers (not a
-  constraint trigger) and languages, CREATE for every other kind.
+  constraint trigger), rules and languages, CREATE for every other kind.
+- **Server-rendered text first** (P5.2): `pg_get_viewdef`,
+  `pg_get_functiondef`, `pg_get_indexdef`, `pg_get_constraintdef`,
+  `pg_get_triggerdef`, `pg_get_ruledef`, `pg_get_statisticsobjdef`,
+  `pg_get_partkeydef` and `pg_get_expr` wherever PostgreSQL has one;
+  built only where it has none — a table's columns and shell, a type, a
+  domain's shell, a sequence, a policy, a role, a grant, the catalog
+  families of P4.11–P4.12.
 - **`ScriptOptions`**: `SchemaQualify`, `IncludeOwner`, `IncludeComments`,
   `IncludePrivileges`, `IfExists` (DROP), `IfNotExists` (only where
   PostgreSQL's CREATE has it; no DO-block guard), `Cascade` (not on a
@@ -2362,8 +2372,8 @@ operator's operand types, a table's part by table and name.
 
 Tests: `scripter_internal_test.go` (every builder: verbs, clauses, ACL
 diffs by release, `topLevelKeyword`, indexes, types, aggregates, routine
-headers, policies, triggers, FDW options, the password placeholder,
-collations, casts, memberships); `scripter_test.go` over `pgmotest` (the
+headers, policies, triggers, rules, statistics objects, FDW options, the
+password placeholder, collations, casts, memberships); `scripter_test.go` over `pgmotest` (the
 render transaction's statements and `$1`, rollback on a failed read, the
 savepoint inside `InTransaction`, another database refused).
 `TestLiveScripter` scripts one object of 46 kinds and shapes in a
@@ -2372,7 +2382,14 @@ every script to come back byte-identical; then DROP AND CREATE with
 CASCADE run in place, scripted again identical; then the DROPs in
 reverse leave nothing. `TestLiveScripterServerObjects` round-trips a role,
 an in-place tablespace and a database; `TestLiveScripterInTransaction`
-scripts an uncommitted table and checks the caller's `search_path` after.
+scripts an uncommitted table and checks the caller's `search_path` after;
+`TestLiveScripterRulesAndStatistics` (P5.2) scripts rules on a table and a
+view and statistics objects on a table (one in another schema, one over
+an expression) and a materialized view alone, runs DROP AND CREATE in
+place and scripts them back identical, replaces a rule under
+`ScriptAlter`, and runs a bare `IF NOT EXISTS` statistics script over the
+object. The 46-object round-trip carries them inside their relations'
+scripts.
 Green on pg15–pg18. An ad-hoc `pg_dump --schema-only` of the fixture
 before and after the replay differed only in the lab's own `attoptions`
 (pg15, pg18) — P5.4 makes that the standing oracle.

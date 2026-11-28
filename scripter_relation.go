@@ -13,7 +13,8 @@ import (
 
 // ============================================================
 // Scripting relations: tables, views, materialized views, foreign tables,
-// and a table's indexes, constraints, triggers and policies
+// and a table's indexes, constraints, triggers and policies (a relation's
+// rules and statistics objects are scripter_rule.go's)
 // ============================================================
 
 // tableParts is everything a table's script restates, read in one render.
@@ -24,6 +25,8 @@ type tableParts struct {
 	indexes     []*Index
 	triggers    []*Trigger
 	policies    []*Policy
+	rules       []*Rule
+	statistics  []*StatisticsObject
 }
 
 func (sc *Scripter) readTable(ctx context.Context, schema, name string) (*tableParts, error) {
@@ -47,6 +50,12 @@ func (sc *Scripter) readTable(ctx context.Context, schema, name string) (*tableP
 	if p.policies, err = t.Policies(ctx); err != nil {
 		return nil, err
 	}
+	if p.rules, err = t.Rules(ctx); err != nil {
+		return nil, err
+	}
+	if p.statistics, err = t.StatisticsObjects(ctx); err != nil {
+		return nil, err
+	}
 	return p, nil
 }
 
@@ -54,8 +63,8 @@ func (sc *Scripter) readTable(ctx context.Context, schema, name string) (*tableP
 // partition included): CREATE TABLE with its columns and its constraints
 // but foreign keys, then the foreign keys and any constraint not yet
 // validated as ALTER TABLE … ADD CONSTRAINT, column settings, indexes,
-// row-level security and its policies, triggers, owner, comments and
-// privileges. Its partitions and inheritance children are scripted on
+// extended statistics objects, row-level security and its policies,
+// triggers, rules, owner, comments and privileges. Its partitions and inheritance children are scripted on
 // their own. A table an extension owns is a note saying so.
 func (sc *Scripter) ScriptTable(ctx context.Context, schema, name string) (string, error) {
 	return scriptOf(ctx, sc.in(schema), func(ctx context.Context) (*tableParts, error) {
@@ -202,6 +211,7 @@ func (sc *Scripter) tableTail(p *tableParts, name string) []string {
 		}
 	}
 	stmts = append(stmts, sc.indexStatements(p.indexes, name, t.Kind == RelationPartitionedTable)...)
+	stmts = append(stmts, o.relationStatistics(p.statistics)...)
 	if t.RowSecurity {
 		stmts = append(stmts, "ALTER TABLE "+name+" ENABLE ROW LEVEL SECURITY")
 	}
@@ -215,6 +225,9 @@ func (sc *Scripter) tableTail(p *tableParts, name string) []string {
 		if !tr.Inherited {
 			stmts = append(stmts, sc.triggerStatements(tr, name, false)...)
 		}
+	}
+	for _, r := range p.rules {
+		stmts = append(stmts, ruleStatements(r, name, false)...)
 	}
 	stmts = append(stmts, o.owner("TABLE", name, t.Owner))
 	stmts = append(stmts, o.comment("TABLE "+name, t.Comment))
@@ -239,6 +252,10 @@ func (sc *Scripter) tableTail(p *tableParts, name string) []string {
 			stmts = append(stmts, o.comment("TRIGGER "+pgsql.QuoteIdent(tr.Name)+" ON "+name, tr.Comment))
 		}
 	}
+	for _, r := range p.rules {
+		stmts = append(stmts, o.comment("RULE "+pgsql.QuoteIdent(r.Name)+" ON "+name, r.Comment))
+	}
+	stmts = append(stmts, o.relationStatisticsTail(p.statistics)...)
 	stmts = append(stmts, o.privileges("TABLE "+name, SecurableTable, t.Owner, t.Privileges, t.PrivilegesDefault, sc.db.server.version)...)
 	if o.IncludePrivileges {
 		stmts = append(stmts, columnACLStatements(name, p.columns)...)
@@ -562,11 +579,12 @@ type viewParts struct {
 	view     *View
 	columns  []*Column
 	triggers []*Trigger
+	rules    []*Rule
 }
 
 // ScriptView scripts the view schema.name: CREATE VIEW (OR REPLACE under
 // ScriptAlter) with its options and the server's rendering of its query,
-// column defaults, triggers, owner, comments and privileges.
+// column defaults, triggers, rules, owner, comments and privileges.
 func (sc *Scripter) ScriptView(ctx context.Context, schema, name string) (string, error) {
 	op := "script view " + pgsql.QualifiedName(schema, name)
 	return scriptOf(ctx, sc.in(schema), func(ctx context.Context) (*viewParts, error) {
@@ -579,6 +597,9 @@ func (sc *Scripter) ScriptView(ctx context.Context, schema, name string) (string
 			return nil, err
 		}
 		if p.triggers, err = v.Triggers(ctx); err != nil {
+			return nil, err
+		}
+		if p.rules, err = v.Rules(ctx); err != nil {
 			return nil, err
 		}
 		return p, nil
@@ -606,6 +627,9 @@ func (sc *Scripter) ScriptView(ctx context.Context, schema, name string) (string
 			for _, t := range p.triggers {
 				s.add(sc.triggerStatements(t, vname, false)...)
 			}
+			for _, r := range p.rules {
+				s.add(ruleStatements(r, vname, false)...)
+			}
 			s.add(o.owner("VIEW", vname, v.Owner))
 			s.add(o.comment("VIEW "+vname, v.Comment))
 			for _, c := range p.columns {
@@ -613,6 +637,9 @@ func (sc *Scripter) ScriptView(ctx context.Context, schema, name string) (string
 			}
 			for _, t := range p.triggers {
 				s.add(o.comment("TRIGGER "+pgsql.QuoteIdent(t.Name)+" ON "+vname, t.Comment))
+			}
+			for _, r := range p.rules {
+				s.add(o.comment("RULE "+pgsql.QuoteIdent(r.Name)+" ON "+vname, r.Comment))
 			}
 			s.add(o.privileges("TABLE "+vname, SecurableTable, v.Owner, v.Privileges, v.PrivilegesDefault, sc.db.server.version)...)
 			if o.IncludePrivileges {
@@ -624,15 +651,16 @@ func (sc *Scripter) ScriptView(ctx context.Context, schema, name string) (string
 }
 
 type materializedViewParts struct {
-	view    *MaterializedView
-	columns []*Column
-	indexes []*Index
+	view       *MaterializedView
+	columns    []*Column
+	indexes    []*Index
+	statistics []*StatisticsObject
 }
 
 // ScriptMaterializedView scripts the materialized view schema.name: CREATE
 // MATERIALIZED VIEW with the server's rendering of its query, WITH DATA when
-// it is populated and WITH NO DATA when not, its indexes, owner, comments
-// and privileges. ScriptAlter falls back to CREATE: PostgreSQL has no CREATE
+// it is populated and WITH NO DATA when not, its indexes, extended
+// statistics objects, owner, comments and privileges. ScriptAlter falls back to CREATE: PostgreSQL has no CREATE
 // OR REPLACE MATERIALIZED VIEW.
 func (sc *Scripter) ScriptMaterializedView(ctx context.Context, schema, name string) (string, error) {
 	op := "script materialized view " + pgsql.QualifiedName(schema, name)
@@ -646,6 +674,9 @@ func (sc *Scripter) ScriptMaterializedView(ctx context.Context, schema, name str
 			return nil, err
 		}
 		if p.indexes, err = m.Indexes(ctx); err != nil {
+			return nil, err
+		}
+		if p.statistics, err = m.StatisticsObjects(ctx); err != nil {
 			return nil, err
 		}
 		return p, nil
@@ -675,6 +706,7 @@ func (sc *Scripter) ScriptMaterializedView(ctx context.Context, schema, name str
 			}
 			s.add(stmt)
 			s.add(sc.indexStatements(p.indexes, mname, false)...)
+			s.add(o.relationStatistics(p.statistics)...)
 			s.add(o.owner("MATERIALIZED VIEW", mname, m.Owner))
 			s.add(o.comment("MATERIALIZED VIEW "+mname, m.Comment))
 			for _, c := range p.columns {
@@ -683,6 +715,7 @@ func (sc *Scripter) ScriptMaterializedView(ctx context.Context, schema, name str
 			for _, i := range p.indexes {
 				s.add(o.comment("INDEX "+o.name(m.Schema, i.Name), i.Comment))
 			}
+			s.add(o.relationStatisticsTail(p.statistics)...)
 			s.add(o.privileges("TABLE "+mname, SecurableTable, m.Owner, m.Privileges, m.PrivilegesDefault, sc.db.server.version)...)
 			if o.IncludePrivileges {
 				s.add(columnACLStatements(mname, p.columns)...)

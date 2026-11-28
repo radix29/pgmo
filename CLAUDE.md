@@ -108,7 +108,11 @@ Module `github.com/radix29/pgmo`, MIT.
   `Database.ReassignOwned`/`DropOwned` in `role_write.go`; P5 started:
   P5.1's `Scripter`/`ServerScripter`, `ScriptOptions`, `ScriptVerb` and
   every family's `Script…` in `scripter*.go`, reading under fixed settings
-  through `renderIn`).
+  through `renderIn`; P5.2's rule reads `Table.Rules`, `View.Rules`,
+  `RuleByName`, `RuleRef` in `rule.go`, the extended statistics reads
+  `Table.StatisticsObjects`, `MaterializedView.StatisticsObjects`,
+  `StatisticsObjectByName`, `StatisticsObjectRef` in `statistics.go`, and
+  `ScriptRule`/`ScriptStatisticsObject` in `scripter_rule.go`).
   The plan for pgmo *and* pgMS is
   `~/go/pgms/docs/PLAN.md` (`docs/PLAN.md` here points to it); pgmo owns
   phases P1–P6 and shares P14–P16.
