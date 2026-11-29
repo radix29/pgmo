@@ -1,0 +1,233 @@
+//go:build livedb
+
+package pgmo
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/radix29/pgmo/pgsql"
+)
+
+// TestLiveActivity builds a lock wait on a throwaway table — a holder with a
+// row updated in an open transaction, two sessions updating the same row
+// behind it — and checks the activity reads see it (Sessions, SessionByPID,
+// Locks, BlockingTree), then cancels one waiter and terminates the other.
+// Signals only the sessions it opened.
+func TestLiveActivity(t *testing.T) {
+	admin, ctx, done := liveDB(t)
+	t.Cleanup(done)
+	schema := fmt.Sprintf("pgmo_live_activity_%d", time.Now().UnixNano())
+	table := pgsql.QuoteIdent(schema) + ".t"
+	if _, err := admin.Exec(ctx, "CREATE SCHEMA "+pgsql.QuoteIdent(schema)+"; CREATE TABLE "+table+" (id integer PRIMARY KEY, v integer); INSERT INTO "+table+" VALUES (1, 0)"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := admin.Exec(context.Background(), "DROP SCHEMA "+pgsql.QuoteIdent(schema)+" CASCADE"); err != nil {
+			t.Errorf("drop schema: %v", err)
+		}
+	})
+
+	s, err := Connect(ctx, ConnectionOptions{ConnString: *liveConnString, ApplicationName: "pgmo - live activity"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+
+	// open dials a session of its own, named app, and reports its PID.
+	open := func(app string) (*pgx.Conn, int) {
+		t.Helper()
+		cfg, err := pgx.ParseConfig(*liveConnString)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg.RuntimeParams["application_name"] = app
+		c, err := pgx.ConnectConfig(ctx, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { c.Close(context.Background()) })
+		var pid int
+		if err := c.QueryRow(ctx, "SELECT pg_catalog.pg_backend_pid()").Scan(&pid); err != nil {
+			t.Fatal(err)
+		}
+		return c, pid
+	}
+	holder, holderPID := open("pgmo-activity-holder")
+	if _, err := holder.Exec(ctx, "BEGIN; UPDATE "+table+" SET v = 1 WHERE id = 1"); err != nil {
+		t.Fatal(err)
+	}
+	waiter1, pid1 := open("pgmo-activity-waiter")
+	waiter2, pid2 := open("pgmo-activity-waiter")
+	errs := map[int]chan error{pid1: make(chan error, 1), pid2: make(chan error, 1)}
+	for pid, c := range map[int]*pgx.Conn{pid1: waiter1, pid2: waiter2} {
+		go func() {
+			_, err := c.Exec(ctx, "UPDATE "+table+" SET v = 2 WHERE id = 1")
+			errs[pid] <- err
+		}()
+	}
+
+	// Wait for both waiters to be seen blocked.
+	var sessions []*Session
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		sessions, err = s.Sessions(ctx, ClientSessions)
+		if err != nil {
+			t.Fatal(err)
+		}
+		blocked := 0
+		for _, ss := range sessions {
+			if (ss.PID == pid1 || ss.PID == pid2) && ss.IsBlocked() {
+				blocked++
+			}
+		}
+		if blocked == 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("waiters %d and %d not both seen blocked", pid1, pid2)
+		}
+	}
+	var current int
+	for _, ss := range sessions {
+		if ss.BackendType != "client backend" {
+			t.Errorf("ClientSessions returned a %q", ss.BackendType)
+		}
+		if ss.IsCurrent {
+			current++
+		}
+		if ss.PID == pid1 || ss.PID == pid2 {
+			if ss.WaitEventType != "Lock" || ss.State != "active" || ss.ApplicationName != "pgmo-activity-waiter" ||
+				ss.QueryStart.IsZero() || ss.DetailsHidden {
+				t.Errorf("waiter = %+v", *ss)
+			}
+		}
+	}
+	if current != 1 {
+		t.Errorf("%d sessions marked IsCurrent, want 1", current)
+	}
+
+	h, err := s.SessionByPID(ctx, holderPID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h.State != "idle in transaction" || h.ApplicationName != "pgmo-activity-holder" || h.XactStart.IsZero() ||
+		h.BackendXID == 0 || h.Role == "" || h.Database != s.CurrentDatabase() || h.IsBlocked() || h.BackendStart.IsZero() {
+		t.Errorf("holder = %+v", *h)
+	}
+
+	tree := BlockingTree(sessions)
+	if len(tree) != 1 || tree[0].PID != holderPID || tree[0].Session == nil {
+		t.Fatalf("blocking tree roots = %+v, want the holder %d alone", tree, holderPID)
+	}
+	var below []int
+	var walk func([]*BlockingNode)
+	walk = func(ns []*BlockingNode) {
+		for _, n := range ns {
+			below = append(below, n.PID)
+			walk(n.Blocked)
+		}
+	}
+	walk(tree[0].Blocked)
+	if !slices.Contains(below, pid1) || !slices.Contains(below, pid2) {
+		t.Errorf("under the holder: %v, want %d and %d", below, pid1, pid2)
+	}
+
+	all, err := s.Sessions(ctx, AllSessions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(all, func(ss *Session) bool { return ss.BackendType == "checkpointer" }) {
+		t.Error("AllSessions has no checkpointer")
+	}
+
+	// Locks: the holder's row lock on the table, named, and a waiter's
+	// ungranted lock with its wait start.
+	for name, read := range map[string]func(context.Context) ([]*Lock, error){
+		"Server":   s.Locks,
+		"Database": s.DatabaseRef(s.CurrentDatabase()).Locks,
+	} {
+		locks, err := read(ctx)
+		if err != nil {
+			t.Fatalf("%s.Locks: %v", name, err)
+		}
+		if !slices.ContainsFunc(locks, func(l *Lock) bool {
+			return l.PID == holderPID && l.LockType == "relation" && l.Mode == "RowExclusiveLock" && l.Granted &&
+				l.RelationSchema == schema && l.RelationName == "t" && l.Database == s.CurrentDatabase()
+		}) {
+			t.Errorf("%s.Locks: no RowExclusiveLock of the holder on %s.t", name, schema)
+		}
+		if !slices.ContainsFunc(locks, func(l *Lock) bool {
+			return (l.PID == pid1 || l.PID == pid2) && !l.Granted && !l.WaitStart.IsZero()
+		}) {
+			t.Errorf("%s.Locks: no ungranted lock of a waiter", name)
+		}
+		if !slices.ContainsFunc(locks, func(l *Lock) bool { return l.IsCurrent }) {
+			t.Errorf("%s.Locks: none of the reading session's own", name)
+		}
+	}
+
+	// A role with neither pg_signal_backend nor the holder's role may not
+	// signal it, and sees its details hidden.
+	weak := schema + "_weak"
+	if _, err := admin.Exec(ctx, "CREATE ROLE "+pgsql.QuoteIdent(weak)+" NOLOGIN"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := admin.Exec(context.Background(), "DROP ROLE "+pgsql.QuoteIdent(weak)); err != nil {
+			t.Errorf("drop role: %v", err)
+		}
+	})
+	err = s.InTransaction(ctx, func(ctx context.Context) error {
+		if _, err := s.on(ctx).Exec(ctx, "SET LOCAL ROLE "+pgsql.QuoteIdent(weak)); err != nil {
+			return err
+		}
+		h, err := s.SessionByPID(ctx, holderPID)
+		if err != nil {
+			return err
+		}
+		if !h.DetailsHidden || h.Query != "" || h.State != "" || h.BackendType != "" || !h.BackendStart.IsZero() || h.Role == "" || h.BackendXID == 0 {
+			t.Errorf("holder as seen by %s = %+v, want its details hidden", weak, *h)
+		}
+		if ok, err := s.CancelBackend(ctx, holderPID); !IsPermissionDenied(err) || ok {
+			t.Errorf("CancelBackend by %s = %v, %v; want a permission error", weak, ok, err)
+		}
+		return errors.New("roll back")
+	})
+	if err == nil || err.Error() != "roll back" {
+		t.Fatalf("InTransaction as %s: %v", weak, err)
+	}
+
+	// Cancel one waiter: its statement fails 57014, its session lives on.
+	if ok, err := s.CancelBackend(ctx, pid1); err != nil || !ok {
+		t.Fatalf("CancelBackend(%d) = %v, %v", pid1, ok, err)
+	}
+	if err := <-errs[pid1]; !IsQueryCanceled(err) {
+		t.Errorf("the cancelled waiter's statement: %v, want query_canceled", err)
+	}
+	if _, err := s.SessionByPID(ctx, pid1); err != nil {
+		t.Errorf("SessionByPID of the cancelled waiter: %v", err)
+	}
+
+	// Terminate the other, waiting for it to exit: gone afterwards.
+	if ok, err := s.TerminateBackend(ctx, pid2, 5*time.Second); err != nil || !ok {
+		t.Fatalf("TerminateBackend(%d) = %v, %v", pid2, ok, err)
+	}
+	if err := <-errs[pid2]; err == nil {
+		t.Error("the terminated waiter's statement succeeded")
+	}
+	if _, err := s.SessionByPID(ctx, pid2); !errors.Is(err, ErrNotFound) {
+		t.Errorf("SessionByPID of the terminated waiter: %v, want ErrNotFound", err)
+	}
+	// Signalling a PID that is no longer a backend is false, not an error.
+	if ok, err := s.CancelBackend(ctx, pid2); err != nil || ok {
+		t.Errorf("CancelBackend of an ended session = %v, %v; want false, nil", ok, err)
+	}
+	if _, err := holder.Exec(ctx, "ROLLBACK"); err != nil {
+		t.Fatal(err)
+	}
+}

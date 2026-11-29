@@ -57,6 +57,8 @@ var sweptTypes = map[string]reflect.Type{
 	"Cast":                    reflect.TypeFor[*Cast](),
 	"Operator":                reflect.TypeFor[*Operator](),
 
+	"StatStatements": reflect.TypeFor[*StatStatements](),
+
 	"ForeignDataWrapper": reflect.TypeFor[*ForeignDataWrapper](),
 	"ForeignServer":      reflect.TypeFor[*ForeignServer](),
 	"UserMapping":        reflect.TypeFor[*UserMapping](),
@@ -87,6 +89,11 @@ var sweepSkip = map[string]string{
 var sweepNotReads = map[string]string{
 	"Server.InTransaction": "runs the caller's function in a transaction; sends nothing of its own but BEGIN/COMMIT",
 	"Server.OpenSession":   "dials a session for the caller; sends no statement",
+
+	// Signals (activity.go, P6.1).
+	"StatStatements.Reset":    "SELECT pg_stat_statements_reset(…)",
+	"Server.CancelBackend":    "SELECT pg_cancel_backend(pid)",
+	"Server.TerminateBackend": "SELECT pg_terminate_backend(pid, wait)",
 
 	// Database writes (database_write.go): CreateDatabase's read-back is
 	// DatabaseByName, swept on its own.
@@ -347,6 +354,29 @@ var sweepReaders = map[string]string{
 	"Server.DependentDatabases":  "Server.DependentDatabases",
 	"Database.Search":            "Database.Search",
 	"Database.SearchDefinitions": "Database.SearchDefinitions",
+
+	// Activity (P6.1): the two lock reads share one reader, driven through
+	// each (sweepMustCall lists both).
+	"Server.Sessions":     "Server.Sessions",
+	"Server.SessionByPID": "Server.SessionByPID",
+	"readLocks":           "Server.Locks",
+
+	// Cumulative statistics and progress (P6.2): the six progress views
+	// share one reader, driven through both forms.
+	"Server.DatabaseStats":     "Server.DatabaseStats",
+	"Server.IOStats":           "Server.IOStats",
+	"Server.BgWriterStats":     "Server.BgWriterStats",
+	"Server.CheckpointerStats": "Server.CheckpointerStats",
+	"Server.WALStats":          "Server.WALStats",
+	"Server.ArchiverStats":     "Server.ArchiverStats",
+	"Database.TableStats":      "Database.TableStats",
+	"Database.IndexStats":      "Database.IndexStats",
+	"Database.SequenceStats":   "Database.SequenceStats",
+	"readProgress":             "Server.Progress",
+
+	// pg_stat_statements (P6.3): the setup read and the listing.
+	"Database.StatStatements": "Database.StatStatements",
+	"StatStatements.Top":      "StatStatements.Top",
 }
 
 // sweepMustCall names every read the live sweep must reach, by hand or
@@ -545,6 +575,35 @@ var sweepMustCall = []string{
 	// and the description of what it does not script, by hand on the
 	// fixture.
 	"Scripter.ScriptDatabaseObjects",
+
+	// Activity (P6.1), by hand: both scopes of the session listing, the
+	// reading session by PID, and the locks — reflective as well, read in
+	// the connected database and in the scratch one.
+	"Server.Sessions",
+	"Server.SessionByPID",
+	"Server.Locks",
+	"Database.Locks",
+
+	// Cumulative statistics and progress (P6.2), reflective and by hand:
+	// the hand half asserts the scratch database's row and its fixture's
+	// tables, indexes and sequences; IOStats is refused on 15.
+	"Server.DatabaseStats",
+	"Server.IOStats",
+	"Server.BgWriterStats",
+	"Server.CheckpointerStats",
+	"Server.WALStats",
+	"Server.ArchiverStats",
+	"Database.TableStats",
+	"Database.IndexStats",
+	"Database.SequenceStats",
+	"Server.Progress",
+	"Database.Progress",
+
+	// pg_stat_statements (P6.3), by hand: the setup of the reading database
+	// (reflective too) and the listing under each order, with and without
+	// its text.
+	"Database.StatStatements",
+	"StatStatements.Top",
 }
 
 // readHelpers are the read paths of statement.go and rows.go: every read

@@ -1,0 +1,280 @@
+package pgmo
+
+// relation_stats.go is the per-database half of the cumulative statistics
+// system: each table's scan, row and vacuum counters with its block I/O
+// (pg_stat_all_tables joined to pg_statio_all_tables), each index's
+// (pg_stat_all_indexes, pg_statio_all_indexes) and each sequence's block
+// I/O (pg_statio_all_sequences). P6.2.
+//
+// These views show the relations of the database they are read in only, so
+// the reads are Database methods, each in its own database's pool. What
+// cumulative_stats.go says of counters holds here too: they only grow from
+// a reset, a rate is the caller's difference of two reads over SampledAt,
+// they arrive up to a second late, and they are frozen inside a
+// transaction (stats_fetch_consistency). Any role may read them, for every
+// relation, whatever its privileges on the relation.
+//
+// Each listing takes an ObjectFilter, pushed into its query as every
+// listing's is: Name and Schema compare the relation's (the index's, for
+// IndexStats), System keeps or drops pg_catalog, pg_toast and
+// information_schema, ExtensionMember an extension's relations.
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgtype"
+)
+
+// TableStats is one table's counters: a row of pg_stat_all_tables with the
+// table's row of pg_statio_all_tables. The relations listed are tables,
+// TOAST tables, materialized views and (from 16) partitioned tables — a
+// partitioned table's own counts are its scans alone; its rows are its
+// partitions'.
+type TableStats struct {
+	OID          OID
+	Schema, Name string
+
+	// SequentialScans are the sequential scans started on the table, and
+	// LastSequentialScan when the last one ended (16; zero before, and for
+	// none); SequentialTuplesRead the live rows they read.
+	SequentialScans      int64
+	LastSequentialScan   time.Time
+	SequentialTuplesRead int64
+
+	// IndexScans are the index scans started on any of the table's indexes,
+	// LastIndexScan when the last ended (16; zero before, and for none),
+	// IndexTuplesFetched the live rows they fetched. Zero for a table with no
+	// index.
+	IndexScans         int64
+	LastIndexScan      time.Time
+	IndexTuplesFetched int64
+
+	// TuplesInserted, TuplesUpdated and TuplesDeleted are the rows written,
+	// TuplesHOTUpdated the updates that needed no index change (heap-only
+	// tuples), TuplesNewPageUpdated the updates whose new row version went
+	// to another page (16; zero before).
+	TuplesInserted, TuplesUpdated, TuplesDeleted int64
+	TuplesHOTUpdated, TuplesNewPageUpdated       int64
+
+	// LiveTuples and DeadTuples are the estimated live and dead rows now —
+	// gauges, not counters; ModifiedSinceAnalyze the rows changed since the
+	// last analyze, InsertedSinceVacuum those inserted since the last vacuum:
+	// what autovacuum's thresholds compare.
+	LiveTuples, DeadTuples                    int64
+	ModifiedSinceAnalyze, InsertedSinceVacuum int64
+
+	// When the table was last vacuumed and analyzed, by hand and by
+	// autovacuum (VACUUM FULL is not a vacuum here); zero for never.
+	LastVacuum, LastAutovacuum, LastAnalyze, LastAutoanalyze time.Time
+
+	// How often it was, and (18; zero before) the time it took.
+	VacuumCount, AutovacuumCount, AnalyzeCount, AutoanalyzeCount int64
+	VacuumTime, AutovacuumTime, AnalyzeTime, AutoanalyzeTime     time.Duration
+
+	// Block I/O, from pg_statio_all_tables: blocks read from outside shared
+	// buffers (Read) and found in them (Hit), of the table's heap, of all
+	// its indexes, of its TOAST table and of the TOAST table's index. Zero
+	// for the parts it does not have.
+	HeapBlocksRead, HeapBlocksHit             int64
+	IndexBlocksRead, IndexBlocksHit           int64
+	ToastBlocksRead, ToastBlocksHit           int64
+	ToastIndexBlocksRead, ToastIndexBlocksHit int64
+
+	// SampledAt is the server's time of the read.
+	SampledAt time.Time
+}
+
+// tableStatsSelect is TableStats' read on server num, ready for a filter's
+// " AND …" terms.
+func tableStatsSelect(num int) string {
+	return `SELECT s.relid, n.nspname::pg_catalog.text, c.relname::pg_catalog.text,
+	COALESCE(s.seq_scan, 0), ` + colSince(num, PostgreSQL16, "s.last_seq_scan", "NULL::pg_catalog.timestamptz") + `, COALESCE(s.seq_tup_read, 0),
+	COALESCE(s.idx_scan, 0), ` + colSince(num, PostgreSQL16, "s.last_idx_scan", "NULL::pg_catalog.timestamptz") + `, COALESCE(s.idx_tup_fetch, 0),
+	COALESCE(s.n_tup_ins, 0), COALESCE(s.n_tup_upd, 0), COALESCE(s.n_tup_del, 0),
+	COALESCE(s.n_tup_hot_upd, 0), COALESCE(` + colSince(num, PostgreSQL16, "s.n_tup_newpage_upd", "0::bigint") + `, 0),
+	COALESCE(s.n_live_tup, 0), COALESCE(s.n_dead_tup, 0), COALESCE(s.n_mod_since_analyze, 0), COALESCE(s.n_ins_since_vacuum, 0),
+	s.last_vacuum, s.last_autovacuum, s.last_analyze, s.last_autoanalyze,
+	COALESCE(s.vacuum_count, 0), COALESCE(s.autovacuum_count, 0), COALESCE(s.analyze_count, 0), COALESCE(s.autoanalyze_count, 0),
+	COALESCE(` + colSince(num, PostgreSQL18, "s.total_vacuum_time", "0::double precision") + `, 0),
+	COALESCE(` + colSince(num, PostgreSQL18, "s.total_autovacuum_time", "0::double precision") + `, 0),
+	COALESCE(` + colSince(num, PostgreSQL18, "s.total_analyze_time", "0::double precision") + `, 0),
+	COALESCE(` + colSince(num, PostgreSQL18, "s.total_autoanalyze_time", "0::double precision") + `, 0),
+	COALESCE(io.heap_blks_read, 0), COALESCE(io.heap_blks_hit, 0),
+	COALESCE(io.idx_blks_read, 0), COALESCE(io.idx_blks_hit, 0),
+	COALESCE(io.toast_blks_read, 0), COALESCE(io.toast_blks_hit, 0),
+	COALESCE(io.tidx_blks_read, 0), COALESCE(io.tidx_blks_hit, 0),
+	pg_catalog.statement_timestamp()
+FROM pg_catalog.pg_stat_all_tables s
+JOIN pg_catalog.pg_class c ON c.oid = s.relid
+JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+LEFT JOIN pg_catalog.pg_statio_all_tables io ON io.relid = s.relid
+WHERE true`
+}
+
+// TableStats returns the counters of the database's tables f keeps, in
+// schema and name order. A zero ObjectFilter lists the system catalogs'
+// too; System: false leaves them out.
+func (d *Database) TableStats(ctx context.Context, f ObjectFilter) ([]*TableStats, error) {
+	where, args, err := f.clause(relationFilterColumns, nil)
+	if err != nil {
+		return nil, err
+	}
+	q, err := d.server.onDatabase(ctx, d.Name)
+	if err != nil {
+		return nil, err
+	}
+	return scanRows(ctx, q, fmt.Sprintf("read table statistics of database %q", d.Name), scanTableStats,
+		tableStatsSelect(int(d.server.version))+where+`
+ORDER BY n.nspname, c.relname`, args...)
+}
+
+func scanTableStats(scan func(...any) error) (*TableStats, error) {
+	var (
+		t                                          TableStats
+		lastSeq, lastIdx, vac, autovac, an, autoan pgtype.Timestamptz
+		sampled                                    pgtype.Timestamptz
+		vacTime, autovacTime, anTime, autoanTime   float64
+	)
+	if err := scan(&t.OID, &t.Schema, &t.Name,
+		&t.SequentialScans, &lastSeq, &t.SequentialTuplesRead,
+		&t.IndexScans, &lastIdx, &t.IndexTuplesFetched,
+		&t.TuplesInserted, &t.TuplesUpdated, &t.TuplesDeleted,
+		&t.TuplesHOTUpdated, &t.TuplesNewPageUpdated,
+		&t.LiveTuples, &t.DeadTuples, &t.ModifiedSinceAnalyze, &t.InsertedSinceVacuum,
+		&vac, &autovac, &an, &autoan,
+		&t.VacuumCount, &t.AutovacuumCount, &t.AnalyzeCount, &t.AutoanalyzeCount,
+		&vacTime, &autovacTime, &anTime, &autoanTime,
+		&t.HeapBlocksRead, &t.HeapBlocksHit, &t.IndexBlocksRead, &t.IndexBlocksHit,
+		&t.ToastBlocksRead, &t.ToastBlocksHit, &t.ToastIndexBlocksRead, &t.ToastIndexBlocksHit,
+		&sampled); err != nil {
+		return nil, err
+	}
+	t.LastSequentialScan, t.LastIndexScan = lastSeq.Time, lastIdx.Time
+	t.LastVacuum, t.LastAutovacuum, t.LastAnalyze, t.LastAutoanalyze = vac.Time, autovac.Time, an.Time, autoan.Time
+	t.VacuumTime, t.AutovacuumTime = msDuration(vacTime), msDuration(autovacTime)
+	t.AnalyzeTime, t.AutoanalyzeTime = msDuration(anTime), msDuration(autoanTime)
+	t.SampledAt = sampled.Time
+	return &t, nil
+}
+
+// IndexStats is one index's counters: a row of pg_stat_all_indexes with
+// the index's row of pg_statio_all_indexes.
+type IndexStats struct {
+	// OID, Schema and Name are the index's; TableOID and Table the relation
+	// it indexes (in the same schema).
+	OID          OID
+	Schema, Name string
+	TableOID     OID
+	Table        string
+
+	// Scans are the scans started on the index, LastScan when the last one
+	// ended (16; zero before, and for none). TuplesRead are the index
+	// entries the scans returned, TuplesFetched the live table rows a plain
+	// index scan fetched through them — a bitmap scan's rows count against
+	// the table, not here.
+	Scans                     int64
+	LastScan                  time.Time
+	TuplesRead, TuplesFetched int64
+
+	// BlocksRead and BlocksHit are the index's blocks read from outside
+	// shared buffers and found in them.
+	BlocksRead, BlocksHit int64
+
+	// SampledAt is the server's time of the read.
+	SampledAt time.Time
+}
+
+// indexStatsSelect is IndexStats' read on server num, ready for a filter's
+// " AND …" terms; c is the index's pg_class row, so the filter's name is
+// the index's.
+func indexStatsSelect(num int) string {
+	return `SELECT s.indexrelid, n.nspname::pg_catalog.text, c.relname::pg_catalog.text, s.relid, s.relname::pg_catalog.text,
+	COALESCE(s.idx_scan, 0), ` + colSince(num, PostgreSQL16, "s.last_idx_scan", "NULL::pg_catalog.timestamptz") + `,
+	COALESCE(s.idx_tup_read, 0), COALESCE(s.idx_tup_fetch, 0),
+	COALESCE(io.idx_blks_read, 0), COALESCE(io.idx_blks_hit, 0),
+	pg_catalog.statement_timestamp()
+FROM pg_catalog.pg_stat_all_indexes s
+JOIN pg_catalog.pg_class c ON c.oid = s.indexrelid
+JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+LEFT JOIN pg_catalog.pg_statio_all_indexes io ON io.indexrelid = s.indexrelid
+WHERE true`
+}
+
+// IndexStats returns the counters of the database's indexes f keeps, in
+// schema, table and index name order. The filter's Name compares the
+// index's name.
+func (d *Database) IndexStats(ctx context.Context, f ObjectFilter) ([]*IndexStats, error) {
+	where, args, err := f.clause(relationFilterColumns, nil)
+	if err != nil {
+		return nil, err
+	}
+	q, err := d.server.onDatabase(ctx, d.Name)
+	if err != nil {
+		return nil, err
+	}
+	return scanRows(ctx, q, fmt.Sprintf("read index statistics of database %q", d.Name), func(scan func(...any) error) (*IndexStats, error) {
+		var (
+			x                 IndexStats
+			lastScan, sampled pgtype.Timestamptz
+		)
+		if err := scan(&x.OID, &x.Schema, &x.Name, &x.TableOID, &x.Table,
+			&x.Scans, &lastScan, &x.TuplesRead, &x.TuplesFetched,
+			&x.BlocksRead, &x.BlocksHit, &sampled); err != nil {
+			return nil, err
+		}
+		x.LastScan, x.SampledAt = lastScan.Time, sampled.Time
+		return &x, nil
+	}, indexStatsSelect(int(d.server.version))+where+`
+ORDER BY n.nspname, s.relname, c.relname`, args...)
+}
+
+// SequenceStats is one sequence's block I/O, a row of
+// pg_statio_all_sequences — all the cumulative statistics system keeps of
+// a sequence.
+type SequenceStats struct {
+	OID          OID
+	Schema, Name string
+
+	// BlocksRead and BlocksHit are the sequence's blocks read from outside
+	// shared buffers and found in them.
+	BlocksRead, BlocksHit int64
+
+	// SampledAt is the server's time of the read.
+	SampledAt time.Time
+}
+
+// sequenceStatsQuery is SequenceStats' read, ready for a filter's " AND …"
+// terms.
+const sequenceStatsQuery = `SELECT s.relid, n.nspname::pg_catalog.text, c.relname::pg_catalog.text,
+	COALESCE(s.blks_read, 0), COALESCE(s.blks_hit, 0), pg_catalog.statement_timestamp()
+FROM pg_catalog.pg_statio_all_sequences s
+JOIN pg_catalog.pg_class c ON c.oid = s.relid
+JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+WHERE true`
+
+// SequenceStats returns the block I/O of the database's sequences f keeps,
+// in schema and name order.
+func (d *Database) SequenceStats(ctx context.Context, f ObjectFilter) ([]*SequenceStats, error) {
+	where, args, err := f.clause(relationFilterColumns, nil)
+	if err != nil {
+		return nil, err
+	}
+	q, err := d.server.onDatabase(ctx, d.Name)
+	if err != nil {
+		return nil, err
+	}
+	return scanRows(ctx, q, fmt.Sprintf("read sequence statistics of database %q", d.Name), func(scan func(...any) error) (*SequenceStats, error) {
+		var (
+			x       SequenceStats
+			sampled pgtype.Timestamptz
+		)
+		if err := scan(&x.OID, &x.Schema, &x.Name, &x.BlocksRead, &x.BlocksHit, &sampled); err != nil {
+			return nil, err
+		}
+		x.SampledAt = sampled.Time
+		return &x, nil
+	}, sequenceStatsQuery+where+`
+ORDER BY n.nspname, c.relname`, args...)
+}

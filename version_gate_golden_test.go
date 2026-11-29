@@ -79,6 +79,60 @@ var goldenQueries = []goldenQuery{
 		columns:   []string{"colliculocale", "colllocale", "collicurules"},
 		render:    collationSelect,
 	},
+	// The cumulative statistics reads (P6.2).
+	{
+		name:      "database_stats",
+		relations: []string{"pg_stat_database"},
+		render:    databaseStatsSelect,
+	},
+	{
+		name:      "io_stats",
+		relations: []string{"pg_stat_io"},
+		render:    ioStatsSelect,
+	},
+	{
+		name:      "bgwriter_stats",
+		relations: []string{"pg_stat_bgwriter"},
+		columns:   []string{"buffers_backend", "buffers_backend_fsync"},
+		render:    bgWriterStatsSelect,
+	},
+	{
+		name:      "checkpointer_stats",
+		relations: []string{"pg_stat_checkpointer", "pg_stat_bgwriter"},
+		columns: []string{"num_done", "slru_written", "checkpoints_timed", "checkpoints_req",
+			"checkpoint_write_time", "checkpoint_sync_time", "buffers_checkpoint"},
+		render: checkpointerStatsSelect,
+	},
+	{
+		name:      "wal_stats",
+		relations: []string{"pg_stat_wal"},
+		render:    walStatsSelect,
+	},
+	{
+		name:      "table_stats",
+		relations: []string{"pg_stat_all_tables"},
+		render:    tableStatsSelect,
+	},
+	{
+		name:      "index_stats",
+		relations: []string{"pg_stat_all_indexes"},
+		render:    indexStatsSelect,
+	},
+	{
+		name:      "vacuum_progress",
+		relations: []string{"pg_stat_progress_vacuum"},
+		render:    vacuumProgressSelect,
+	},
+	{
+		name:      "analyze_progress",
+		relations: []string{"pg_stat_progress_analyze"},
+		render:    analyzeProgressSelect,
+	},
+	{
+		name:      "copy_progress",
+		relations: []string{"pg_stat_progress_copy"},
+		render:    copyProgressSelect,
+	},
 }
 
 // covers reports whether g is one of the column gates q is expected to
@@ -454,7 +508,11 @@ func TestSelectExprs(t *testing.T) {
 func arityProblem(q goldenQuery) string {
 	want := -1
 	for _, v := range goldenVersions {
-		exprs, err := selectExprs(q.render(int(v)))
+		sql := q.render(int(v))
+		if sql == "" {
+			continue // no read on this release: the method refuses it (IOStats on 15)
+		}
+		exprs, err := selectExprs(sql)
 		if err != nil {
 			return fmt.Sprintf("%s on %s: %v", q.name, v, err)
 		}

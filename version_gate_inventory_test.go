@@ -70,6 +70,20 @@ var catalogGates = []catalogGate{
 	{"pg_stat_wal", "wal_write_time", 0, PostgreSQL18, "pg_stat_io (object 'wal')"},
 	{"pg_stat_wal", "wal_sync_time", 0, PostgreSQL18, "pg_stat_io (object 'wal')"},
 
+	// pg_stat_progress_vacuum: 17 counts dead items by memory, not tuples —
+	// max_dead_tuples goes, num_dead_tuples is renamed num_dead_item_ids —
+	// and reports index progress; 18 adds the cost-delay time (as
+	// pg_stat_progress_analyze does). Checked on the lab 2026-11-29.
+	{"pg_stat_progress_vacuum", "max_dead_tuples", 0, PostgreSQL17, "memory instead: max_dead_tuple_bytes"},
+	{"pg_stat_progress_vacuum", "num_dead_tuples", 0, PostgreSQL17, "renamed num_dead_item_ids"},
+	{"pg_stat_progress_vacuum", "num_dead_item_ids", PostgreSQL17, 0, ""},
+	{"pg_stat_progress_vacuum", "max_dead_tuple_bytes", PostgreSQL17, 0, ""},
+	{"pg_stat_progress_vacuum", "dead_tuple_bytes", PostgreSQL17, 0, ""},
+	{"pg_stat_progress_vacuum", "indexes_total", PostgreSQL17, 0, ""},
+	{"pg_stat_progress_vacuum", "indexes_processed", PostgreSQL17, 0, ""},
+	{"pg_stat_progress_vacuum", "delay_time", PostgreSQL18, 0, ""},
+	{"pg_stat_progress_analyze", "delay_time", PostgreSQL18, 0, ""},
+
 	// pg_stat_progress_copy is 14, below the floor: listed so nobody gates it.
 	{"pg_stat_progress_copy", "", 0, 0, "PostgreSQL 14: ungated"},
 	{"pg_stat_progress_copy", "tuples_skipped", PostgreSQL17, 0, ""},
@@ -111,6 +125,12 @@ var catalogGates = []catalogGate{
 	{"pg_stat_all_tables", "total_analyze_time", PostgreSQL18, 0, ""},
 	{"pg_stat_all_tables", "total_autoanalyze_time", PostgreSQL18, 0, ""},
 
+	// pg_stat_all_indexes (and the _user_/_sys_ views built on it).
+	{"pg_stat_all_indexes", "last_idx_scan", PostgreSQL16, 0, ""},
+
+	// pg_stat_database_conflicts.
+	{"pg_stat_database_conflicts", "confl_active_logicalslot", PostgreSQL16, 0, ""},
+
 	// pg_stat_database.
 	{"pg_stat_database", "parallel_workers_to_launch", PostgreSQL18, 0, ""},
 	{"pg_stat_database", "parallel_workers_launched", PostgreSQL18, 0, ""},
@@ -137,9 +157,10 @@ var catalogGates = []catalogGate{
 	{"pg_stat_subscription_stats", "confl_multiple_unique_conflicts", PostgreSQL18, 0, ""},
 }
 
-// stableColumns are relations the plan expected to drift and that did not:
-// pg_stat_activity and pg_stat_replication have the same columns, in the same
-// order, on 15, 16, 17 and 18. They need no gate; the live test holds every
+// stableColumns are relations the plan expected to drift and that did not,
+// and the ones a read relies on staying put: pg_stat_activity,
+// pg_stat_replication and pg_locks have the same columns, in the same order,
+// on 15, 16, 17 and 18. They need no gate; the live test holds every
 // supported server to the list, so a release that changes one turns up as a
 // failure rather than as a read that dies on that release. (Their *values*
 // do drift — 17 adds the 'slotsync worker' backend_type, 18 'io worker'; a
@@ -158,6 +179,12 @@ var stableColumns = map[string][]string{
 		"state", "sent_lsn", "write_lsn", "flush_lsn", "replay_lsn",
 		"write_lag", "flush_lag", "replay_lag", "sync_priority", "sync_state",
 		"reply_time",
+	},
+	// pg_locks (P6.1, checked on 15 and 18): waitstart is 14's.
+	"pg_locks": {
+		"locktype", "database", "relation", "page", "tuple", "virtualxid",
+		"transactionid", "classid", "objid", "objsubid", "virtualtransaction",
+		"pid", "mode", "granted", "fastpath", "waitstart",
 	},
 }
 
@@ -249,11 +276,21 @@ var extensionGates = []extensionGate{
 	{"pg_stat_statements", "pg_stat_statements", "plans", "1.8", "", ""},
 	{"pg_stat_statements", "pg_stat_statements", "total_plan_time", "1.8", "", ""},
 	{"pg_stat_statements", "pg_stat_statements", "wal_bytes", "1.8", "", ""},
+	{"pg_stat_statements", "pg_stat_statements", "wal_records", "1.8", "", ""},
+	{"pg_stat_statements", "pg_stat_statements", "wal_fpi", "1.8", "", ""},
 	{"pg_stat_statements", "pg_stat_statements", "toplevel", "1.9", "", ""},
+	{"pg_stat_statements", "pg_stat_statements_info", "dealloc", "1.9", "", "the view is 1.9's"},
+	{"pg_stat_statements", "pg_stat_statements_info", "stats_reset", "1.9", "", "the view is 1.9's"},
 	{"pg_stat_statements", "pg_stat_statements", "temp_blk_read_time", "1.10", "", ""},
 	{"pg_stat_statements", "pg_stat_statements", "jit_functions", "1.10", "", ""},
 	{"pg_stat_statements", "pg_stat_statements", "jit_generation_time", "1.10", "", ""},
 	{"pg_stat_statements", "pg_stat_statements", "jit_emission_time", "1.10", "", ""},
+	{"pg_stat_statements", "pg_stat_statements", "jit_inlining_count", "1.10", "", ""},
+	{"pg_stat_statements", "pg_stat_statements", "jit_inlining_time", "1.10", "", ""},
+	{"pg_stat_statements", "pg_stat_statements", "jit_optimization_count", "1.10", "", ""},
+	{"pg_stat_statements", "pg_stat_statements", "jit_optimization_time", "1.10", "", ""},
+	{"pg_stat_statements", "pg_stat_statements", "jit_emission_count", "1.10", "", ""},
+	{"pg_stat_statements", "pg_stat_statements", "temp_blk_write_time", "1.10", "", ""},
 	{"pg_stat_statements", "pg_stat_statements", "blk_read_time", "", "1.11", "renamed shared_blk_read_time"},
 	{"pg_stat_statements", "pg_stat_statements", "blk_write_time", "", "1.11", "renamed shared_blk_write_time"},
 	{"pg_stat_statements", "pg_stat_statements", "shared_blk_read_time", "1.11", "", ""},
@@ -369,6 +406,7 @@ func TestRenamesAreContiguous(t *testing.T) {
 	renames := []struct{ relation, old, new string }{
 		{"pg_database", "daticulocale", "datlocale"},
 		{"pg_collation", "colliculocale", "colllocale"},
+		{"pg_stat_progress_vacuum", "num_dead_tuples", "num_dead_item_ids"},
 	}
 	find := func(rel, col string) catalogGate {
 		for _, g := range catalogGates {

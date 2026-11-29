@@ -36,9 +36,9 @@ about every entry, both directions; it passes on pg15–pg18. The headlines:
 
 | Since | What |
 |---|---|
-| 16 | `pg_stat_io`; `pg_auth_members.inherit_option`/`set_option`/`oid` and `GRANT … WITH INHERIT/SET`; `EXPLAIN (GENERIC_PLAN)`; `pg_create_subscription`, `pg_use_reserved_connections`; `daticurules`/`collicurules`; `pg_stat_all_tables.last_seq_scan`… |
-| 17 | `pg_stat_checkpointer`, and `pg_stat_bgwriter` loses its checkpoint and backend counters; `daticulocale`→`datlocale`, `colliculocale`→`colllocale`; builtin collation provider; `MERGE … RETURNING`; `EXPLAIN (SERIALIZE, MEMORY)`; `pg_maintain` and the MAINTAIN privilege; replication-slot failover columns |
-| 18 | virtual generated columns; `pg_stat_io.op_bytes` → `read_bytes`/`write_bytes`/`extend_bytes`; `pg_stat_wal` loses its write/sync counters; `conenforced`/`conperiod`; `relallfrozen`; `pg_signal_autovacuum_worker`; default privileges on large objects |
+| 16 | `pg_stat_io`; `pg_auth_members.inherit_option`/`set_option`/`oid` and `GRANT … WITH INHERIT/SET`; `EXPLAIN (GENERIC_PLAN)`; `pg_create_subscription`, `pg_use_reserved_connections`; `daticurules`/`collicurules`; `pg_stat_all_tables.last_seq_scan`…, `pg_stat_all_indexes.last_idx_scan`, `pg_stat_database_conflicts.confl_active_logicalslot` |
+| 17 | `pg_stat_checkpointer`, and `pg_stat_bgwriter` loses its checkpoint and backend counters; `daticulocale`→`datlocale`, `colliculocale`→`colllocale`; builtin collation provider; `MERGE … RETURNING`; `EXPLAIN (SERIALIZE, MEMORY)`; `pg_maintain` and the MAINTAIN privilege; replication-slot failover columns; `pg_stat_progress_vacuum` sizes dead items in bytes (`num_dead_tuples`→`num_dead_item_ids`, `max_dead_tuples` gone) and reports index progress |
+| 18 | virtual generated columns; `pg_stat_io.op_bytes` → `read_bytes`/`write_bytes`/`extend_bytes`; `pg_stat_wal` loses its write/sync counters; `conenforced`/`conperiod`; `relallfrozen`; `pg_signal_autovacuum_worker`; default privileges on large objects; `delay_time` in vacuum and analyze progress; `pg_stat_all_tables.total_*_time`; `pg_stat_checkpointer.num_done`/`slru_written` |
 | ext | `pg_stat_statements` 1.11 renames `blk_*_time` → `shared_blk_*_time` and adds `local_blk_*_time`, `jit_deform_*`, `stats_since`; 1.12 adds `wal_buffers_full`, `parallel_workers_*`; `jit_*` is 1.10, `*_exec_time` 1.8 |
 
 Ungated, though the plan listed them: `pg_stat_progress_copy` (14) and
@@ -778,6 +778,36 @@ tells a caller so. Reads are unaffected and go to the server.
 - `setIfApplied`/`setPtrIfApplied` (a write mirroring its change onto its
   receiver) and `createdObject` (a create returning its Ref under
   `Scripting`, or on a read-back hidden from the role) as gosmo.
+
+**Script Changes coverage** (P5.6, `script_changes_test.go`,
+`script_changes_internal_test.go`). A pgMS dialog's Script Changes runs the
+same apply code as its OK, under `WithScript`, so every exported write is
+held to four rules there: it succeeds and captures from handles alone (an
+object an earlier page only scripted exists as its Ref); it sends nothing —
+no write, no read, no connection to another database; it leaves its
+receiver as it was (`setIfApplied`), so the Apply after a Script Changes is
+built from a handle that does not believe the scripted change happened; a
+create returns a handle naming what it created (`createdObject`).
+`ScriptableWrites` enumerates the writes from the source — every exported
+method of an exported type, and exported function, whose go/types call
+graph reaches `exec`, `execIn`, `execSecret` or `capture` (a method value or
+function literal counting as its user's edge), so `ScriptOptions.drop`
+(text) is not `ddlObject.drop` (a write) and the Scripter is no write;
+`TestScriptableWritesScan` is its self-test on planted code.
+`TestEveryWriteHasAScriptChange` holds the `scriptChanges` table (143
+writes) against it both ways; `TestEveryWriteScriptsChanges` runs each on
+a Fake answering only the connect, comparing the receiver printed by value
+before and after (a slice edited in place shows), with the state a reset
+clears seeded (`Settings`, `DatabaseSettings`, `Labels`) — a bare Ref
+leaves nil as nil. `TestScriptChangesThroughCreatedHandles` is a New-X
+dialog: a create, writes through the handle it returned, in a scripted
+`InTransaction`, every statement in page order; both scripts ran as
+captured on pg15 and pg18. 12 mutations (`createdObject` reading back,
+`setIfApplied` and three hand mirrors unconditional, `InTransaction` and
+`execIn` sending, `capture` recording nothing, the password verifier read,
+a case removed, a chokepoint or every edge dropped from the enumerator):
+10 caught first time, 2 (a reset's and an in-place mirror) after the
+seeding and the by-value snapshot were added.
 
 Tests: `script_test.go` (external, over `pgmotest`; `export_test.go`
 exposes `exec`/`execIn`): capture vs. send, bind failures capture nothing,
@@ -2369,6 +2399,16 @@ operator's operand types, a table's part by table and name.
 - **Script text** (`scriptText`): statements terminated as
   `ScriptCollector.String` does (`terminated`), notes as `--` lines through
   `CommentSafe`, a blank line between items.
+- **Comment safety**: every name or server text written into a comment goes
+  through `pgsql.CommentSafe` at the one place that writes it — `notef`
+  (extension member, identity sequence, multirange …), `warningf`
+  (`DatabaseObjectScript.Warnings`, comment-safe in the field itself),
+  `DatabaseObjectScript.String` (again, for a caller-built warning), the
+  `-- not scripted:` note and `ScriptCollector.String`'s `-- database` line.
+  pgmo writes no `/* */` comment; one would use `BlockCommentSafe`.
+  `comment_safe_test.go` drives every site with hostile names (`*/`, `/*`,
+  LF, CR LF, bare CR) and lexes the result with `pgsql.Spans`: nothing may
+  run as code, and nothing may stay open after the script.
 
 Tests: `scripter_internal_test.go` (every builder: verbs, clauses, ACL
 diffs by release, `topLevelKeyword`, indexes, types, aggregates, routine
@@ -2477,6 +2517,209 @@ on pg15–pg18; sweep (`sweepScripter`, both roles) green on pg15 and pg18.
 equivalent and removed as redundant code (a part-of-a-non-table guard
 `detach` already applies; an identity-sequence skip the `i` fold already
 makes).
+
+#### Fidelity oracle (`live_scripter_fidelity_test.go`)
+
+`TestLiveScriptFidelity` (PLAN.md P5.4) holds the whole-database script
+against `pg_dump --schema-only`: the fixture database (`TestLiveScripter`'s,
+`loopFixture`, and `fidelityFixture` — one of each table and column option
+pgmo is known not to restate) is dumped by `pg_dump` and scripted by
+`ScriptDatabaseObjectList`; each text is restored into a database of its
+own, and `pg_dump` of the two restores is compared line by line (an LCS
+diff). Comparing the restores' dumps rather than the two texts normalises
+both, since `pg_dump` writes each. Normalised further: comments, blank
+lines and psql meta-commands (`\restrict`); `SET transaction_timeout`
+(pg_dump 18's, refused by 15–16); one lab cluster's own `pg_attver`
+attribute option. Every diff line must match a `fidelityGaps` entry (gated
+by server version) and every entry must match a line, so a closed gap fails
+the test until it is deleted there and in `OPEN-THREADS.md` § Scripter
+fidelity. The test shells out to `pg_dump` (pgmo never does, D12) and skips
+without one on PATH; `-livedb` must be a keyword/value string (`dbname` is
+appended). The fixture's `plx` language is dropped first: `pg_dump` writes a
+language with system handler functions as a bare `CREATE LANGUAGE`, which
+only a template or extension can restore — `pg_dump`'s gap, not pgmo's.
+
+A materialized view stays `WITH DATA` when populated (the P5.3 question):
+in the whole-database script its tables are still empty, so the query is
+cheap and the view is left scannable as in the source, where `pg_dump`
+needs its data section's `REFRESH`; both restores dump as `WITH NO DATA`.
+
+### Activity: sessions, locks, signals (`activity.go`)
+
+Landed P6.1. gosmo's `ActiveSessions`/`SessionByID`/`KillSession` and
+`BlockedRequests` adapted to `pg_stat_activity`, `pg_locks` and
+`pg_blocking_pids()`. Both views have the same columns on 15–18
+(`stableColumns` holds `pg_locks` too), so nothing is gated.
+
+- **`Server.Sessions(ctx, SessionScope)`** — `ClientSessions`
+  (`backend_type = 'client backend'`) or `AllSessions` — and
+  **`SessionByPID(ctx, pid)`** (`ErrNotFound` for an ended PID) read
+  `Session`: PID, leader PID, database, role (the session user), application
+  name, client address/host/port (`-1` for a Unix socket), the four
+  timestamps (zero for NULL), wait event, state, `BackendXID`/`BackendXmin`,
+  query id and text, backend type, `IsCurrent` (the reading session — the
+  listing includes it, unlike gosmo's) and `BlockedBy`. Cluster-wide,
+  through `s.on(ctx)`.
+- **Visibility.** Without the privileges of a session's role or of
+  `pg_read_all_stats`, the server returns only its PID, database, role,
+  application name and xids, and `<insufficient privilege>` as its query.
+  `DetailsHidden` is the server's own test (`HAS_PGSTAT_PERMISSIONS`) asked
+  in SQL with `pg_has_role(…, 'USAGE')`, not inferred from the query text;
+  `Query` is blanked for such a row (checked live as a fresh `NOLOGIN` role).
+  A hidden row has no backend type, so `ClientSessions` keeps hidden rows
+  that have a role.
+- **`BlockedBy`** is `pg_blocking_pids(pid)`, which takes the lock
+  manager's state exclusively per call — so it is called only for the PIDs
+  one joined `pg_locks` read shows waiting (`NOT granted`), not per row.
+  `pg_locks` is not privilege-filtered, so a hidden session's blockers are
+  found too.
+- **`Server.Locks(ctx)` / `Database.Locks(ctx)`** read `pg_locks` whole,
+  one `Lock` per row (`PID` 0 for a prepared transaction's lock, `Page`/
+  `Tuple` -1 when absent, `IsCurrent`). Relation names come from the
+  catalog of the database the read runs in, joined only for that database's
+  rows and shared ones (`database = 0`) — another database's OID would match
+  an unrelated `pg_class` row. `Database.Locks` reads through that
+  database's pool so its relations are the ones named.
+- **`BlockingTree(sessions)`** is a pure derivation: head blockers (blocking,
+  not blocked) at the root, waiters below; a process waiting on several
+  appears under each; a wait cycle (before `deadlock_timeout`) is rooted at
+  its lowest PID and a branch stops where it would revisit its path; a
+  blocker missing from the sessions given is a node with `Session` nil.
+- **`CancelBackend(ctx, pid)`** and **`TerminateBackend(ctx, pid, wait)`**
+  are `SELECT pg_catalog.pg_cancel_backend($1)` /
+  `pg_terminate_backend($1, $2)` (wait in whole ms), through `execScan` —
+  never retried — and `capture` under `WithScript`, which reports `false`.
+  `false` without an error is the server's answer for a PID that is not a
+  backend (a WARNING) or a terminate that outlived `wait`. A PID ≤ 0 or a
+  negative wait is `ErrInvalidRequest`. Signalling needs the target role's
+  privileges, `pg_signal_backend` (not for a superuser's process) or
+  superuser; otherwise 42501 (`IsPermissionDenied`).
+
+Tests: `activity_test.go` (pgmotest: every `Session`/`Lock` field from its
+column, NULLs, the scope's `$1`, `Database.Locks` on its own database,
+`ErrNotFound`, `BlockingTree` chains, two heads, multi-blocker, missing
+blocker, cycles); `script_activity_write_test.go` (the exact statements,
+refusals sending nothing); `TestLiveActivity` (a holder and two waiters on
+one row: both seen blocked, the tree rooted at the holder, the named
+`RowExclusiveLock`, an ungranted lock with `WaitStart`, hidden details and a
+42501 cancel as a plain role, cancel → 57014 with the session alive,
+terminate with a wait → gone, a second signal → `false`); `sweepActivity`
+in the version sweep. Green on pg15–pg18.
+
+### Cumulative statistics and progress (`cumulative_stats.go`, `relation_stats.go`, `progress.go`)
+
+Landed P6.2. The `pg_stat_*` counters as typed reads — gosmo's
+`dm_os_performance_counters`/`dm_io_virtual_file_stats` role, replaced by
+PostgreSQL's cumulative statistics system. pgmo returns **counters, not
+rates**: every count and time grows from `StatsReset`, and each row carries
+`SampledAt` (the server's `statement_timestamp()`), so the caller (pgMS
+`internal/activity`) differences two reads; a counter smaller than the last
+read's is a reset. Times are the server's milliseconds as `time.Duration`
+(`msDuration`). Within a transaction the server keeps its first read
+(`stats_fetch_consistency = cache`, and the process table for progress), so
+a poller reads outside `InTransaction`.
+
+- **Cluster-wide, on `Server`**: `DatabaseStats` (`pg_stat_database`, the
+  shared catalogs' row — OID 0 — first), `IOStats` (`pg_stat_io`;
+  `ErrUnsupportedVersion` on 15 before anything is sent — the builder renders
+  `""` there), `BgWriterStats`, `CheckpointerStats` (`pg_stat_checkpointer`
+  from 17, `pg_stat_bgwriter`'s checkpoint columns before: one type, the
+  same meaning on every release), `WALStats`, `ArchiverStats`.
+- **Per database, on `Database`** (the views show the reading database's
+  relations only, so each reads in its own pool, with an `ObjectFilter`
+  pushed into the query against `relationFilterColumns`): `TableStats`
+  (`pg_stat_all_tables` joined to `pg_statio_all_tables`), `IndexStats`
+  (`pg_stat_all_indexes` + `pg_statio_all_indexes`; the filter's name is
+  the index's), `SequenceStats` (`pg_statio_all_sequences`).
+- **`Server.Progress` / `Database.Progress`** read the six
+  `pg_stat_progress_*` views — six statements, not one snapshot — into
+  `Progress{Vacuum, Analyze, CreateIndex, Cluster, Copy, BaseBackup}`.
+  Every kind but a base backup embeds `ProgressTarget` (PID, database,
+  relation). A relation is named from the reading database's catalog (that
+  database's rows, or a shared catalog — `c.relisshared`), as `Locks` names
+  them. `DetailsHidden` is the server's own blanking for a role without the
+  session's role or `pg_read_all_stats`: `relid` (never NULL otherwise) is
+  NULL, `backup_streamed` for a base backup.
+
+Version drift is folded into one shape per type: a field a release lacks is
+zero there (documented on the field); renames read the new name or the old
+(`num_dead_tuples` → `num_dead_item_ids` in 17); 16–17's `pg_stat_io` bytes
+are `count × op_bytes`, 18's are counted (and a read may combine blocks).
+NULL-where-not-applicable columns (`pg_stat_io`, `idx_scan` of a table with
+no index, a TOAST table's blocks) read 0. Each gated builder is a
+`goldenQueries` entry; `arityProblem` skips a release whose builder renders
+`""` (no read there). `TableStats`' plan costs ~1500 on pg18's catalog,
+far below `jit_above_cost`.
+
+Tests: `cumulative_stats_test.go` (pgmotest: every field of every type from
+its own column, `IOStats` sending nothing on 15, `CheckpointerStats`' source
+by release, `TableStats`' filter and database, `Progress` reading six views
+in its database); `TestLiveStatistics` (known work on a throwaway schema —
+inserts, updates, deletes, a sequential and an index scan, `nextval`, a
+`CHECKPOINT` — counted exactly after `pg_stat_force_next_flush()`; a COPY
+FROM STDIN held open on a pipe and seen by both `Progress` forms, named, and
+hidden from a plain role); `sweepStatistics` in the version sweep. Green on
+pg15–pg18.
+
+### pg_stat_statements (`stat_statements.go`)
+
+Landed P6.3. gosmo's `QueryStore`/`TopResourceQueries` replaced by the
+`pg_stat_statements` extension. Two things must hold and either can be
+missing: the module **preloaded** (`shared_preload_libraries`) and the
+extension **installed in the database read from**. Preloaded is detected as
+`pg_stat_statements.max` being an *integer* row of `pg_settings` — the
+module defines its settings only when loaded at start, any role may read
+it (unlike `shared_preload_libraries`, superuser / `pg_read_all_settings`
+only), and a placeholder set in `postgresql.conf` without the module is a
+string. The counters are cluster-wide: any database with the extension
+reads every database's statements.
+
+- **`Database.StatStatements(ctx)`** reads the setup into a
+  `StatStatements` handle: `Installed`, `Schema`, `Version`, `Preloaded`,
+  `Max`, `Track`, `TrackUtility`, `TrackPlanning`, `ComputeQueryID`, and
+  (1.9+, when available) `Deallocations`/`StatsReset` from
+  `pg_stat_statements_info`. Missing pieces are not an error of the read;
+  **`Available()`** names them: `ErrUnsupported` for no extension or no
+  module (the message says what to run), `ErrUnsupportedVersion` below 1.8,
+  `ErrHandleNotLoaded` for a Ref.
+- **`StatStatements.Top(ctx, TopStatementsOptions)`** calls
+  `<schema>.pg_stat_statements($1)` (the function, so `OmitText` skips
+  rereading the query-text file), joined to `pg_roles`/`pg_database` for
+  names. Ranked by a fixed expression per `StatementOrder` (total time =
+  exec + plan, mean exec time, calls, rows, shared blocks, shared blocks
+  read, temp blocks), ties by query id; `DatabaseOID`, `RoleOID`,
+  `QueryID`, `TopLevelOnly` (1.9) and `Limit` are bound parameters.
+  `StatementStats` has every column as Go names, times as `Duration`;
+  another role's statement without `pg_read_all_stats` is `DetailsHidden`
+  (query id NULL; the server's `<insufficient privilege>` text blanked).
+- **`StatStatements.Reset(ctx, StatementReset)`** —
+  `SELECT <schema>.pg_stat_statements_reset($1::oid, $2::oid, $3::bigint
+  [, true])` through `execIn` (role, database, query id, `MinMaxOnly` from
+  1.11). It needs only `Schema`, so **`Database.StatStatementsRef(schema)`**
+  serves Script Changes without a read; superuser unless EXECUTE was
+  granted.
+
+Columns follow the **extension's** version (`extensionAtLeast`), never the
+server's: 1.9 `toplevel`; 1.10 JIT and temp-block times; 1.11
+`blk_*_time` → `shared_blk_*_time`, local-block times, `jit_deform_*`,
+`stats_since`/`minmax_stats_since`; 1.12 `wal_buffers_full`,
+`parallel_workers_*`. A field the version lacks reads zero.
+`TestStatementStatsSelectAgreesWithTheExtensionInventory` renders the
+builder at 1.8–1.12 against `extensionGates` (which
+`TestLiveVersionGatesMatchTheServer` checks on the lab's 1.10/1.11/1.12)
+and checks the arity — the golden machinery's two checks for a builder
+keyed by extension version; mutation-checked.
+
+Tests: `stat_statements_test.go` (setup fields and each `Available`
+refusal sending only the setup read; every `StatementStats` field; the
+hidden row; filters, order and limit as SQL and binds; refusals sending
+nothing; Reset's exact statements, quoted schema),
+`TestLiveStatStatements` (a workload of its own found by text, counts
+exact, every order, query-id filter with `OmitText`, a plain role sees
+hidden rows and is refused the reset, `MinMaxOnly` on 1.11+ /
+`ErrUnsupportedVersion` on 1.10, a reset by query id removes only that
+entry — never the lab's other statements), `sweepStatStatements`. Green on
+pg15–pg18.
 
 ### Version sweep (`live_versionsweep_test.go`)
 

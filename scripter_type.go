@@ -91,34 +91,37 @@ func sequenceOwnedBy(qname string, q *Sequence) string {
 // comment and privileges. A multirange is its range's: a note saying so.
 // A pseudo-type (pg_catalog's own) has no CREATE: ErrInvalidRequest.
 func (sc *Scripter) ScriptType(ctx context.Context, schema, name string) (string, error) {
-	op := "script type " + pgsql.QualifiedName(schema, name)
 	return scriptOf(ctx, sc.in(schema), func(ctx context.Context) (*Type, error) {
 		return sc.db.TypeByName(ctx, schema, name)
-	}, func(t *Type) (string, error) {
-		o := sc.opts
-		tname := o.name(t.Schema, t.Name)
-		if s, ok := o.member("type "+tname, t.Origin); ok {
-			return s, nil
+	}, sc.typeScript)
+}
+
+// typeScript is ScriptType's script of t.
+func (sc *Scripter) typeScript(t *Type) (string, error) {
+	o := sc.opts
+	op := "script type " + pgsql.QualifiedName(t.Schema, t.Name)
+	tname := o.name(t.Schema, t.Name)
+	if s, ok := o.member("type "+tname, t.Origin); ok {
+		return s, nil
+	}
+	switch {
+	case t.Kind == TypeMultirange:
+		var s scriptText
+		s.notef("type %s is the multirange of range %s: created and dropped with it", tname, t.Range.QualifiedName())
+		return s.String(), nil
+	case t.Kind == TypePseudo && !t.Shell:
+		return "", invalidf("pgmo: %s: a pseudo-type has no CREATE TYPE", op)
+	}
+	return o.script(op, o.drop("TYPE", tname), func(s *scriptText) error {
+		create, err := typeCreate(t, tname)
+		if err != nil {
+			return wrapScript(op, err)
 		}
-		switch {
-		case t.Kind == TypeMultirange:
-			var s scriptText
-			s.notef("type %s is the multirange of range %s: created and dropped with it", tname, t.Range.QualifiedName())
-			return s.String(), nil
-		case t.Kind == TypePseudo && !t.Shell:
-			return "", invalidf("pgmo: %s: a pseudo-type has no CREATE TYPE", op)
-		}
-		return o.script(op, o.drop("TYPE", tname), func(s *scriptText) error {
-			create, err := typeCreate(t, tname)
-			if err != nil {
-				return wrapScript(op, err)
-			}
-			s.add(create)
-			s.add(o.owner("TYPE", tname, t.Owner))
-			s.add(o.comment("TYPE "+tname, t.Comment))
-			s.add(o.privileges("TYPE "+tname, SecurableType, t.Owner, t.Privileges, t.PrivilegesDefault, sc.db.server.version)...)
-			return nil
-		})
+		s.add(create)
+		s.add(o.owner("TYPE", tname, t.Owner))
+		s.add(o.comment("TYPE "+tname, t.Comment))
+		s.add(o.privileges("TYPE "+tname, SecurableType, t.Owner, t.Privileges, t.PrivilegesDefault, sc.db.server.version)...)
+		return nil
 	})
 }
 

@@ -356,6 +356,9 @@ func TestLiveVersionSweep(t *testing.T) {
 			sweepFragments(sw)
 			sweepDependencies(sw, db, plainRole)
 			sweepScripter(sw, db)
+			sweepActivity(sw)
+			sweepStatistics(sw, db)
+			sweepStatStatements(sw)
 			sw.checkCoverage()
 
 			slices.Sort(sw.failed)
@@ -1966,6 +1969,131 @@ func sweepScripter(sw *sweep, db *Database) {
 		}
 		if !slices.Equal(got, []string{"schema app", "schema pg_catalog"}) {
 			return fmt.Errorf("described %q", got)
+		}
+		return nil
+	})
+}
+
+// sweepActivity drives the activity reads (P6.1): both session scopes, the
+// reading session by its PID, and the locks.
+func sweepActivity(sw *sweep) {
+	var current int
+	sw.call("Server.Sessions(client)", func(ctx context.Context) error {
+		ss, err := sw.srv.Sessions(ctx, ClientSessions)
+		if err != nil {
+			return err
+		}
+		for _, s := range ss {
+			if s.IsCurrent {
+				current = s.PID
+			}
+		}
+		if current == 0 {
+			return fmt.Errorf("%d sessions, none the reading one", len(ss))
+		}
+		return nil
+	})
+	sw.call("Server.Sessions(all)", func(ctx context.Context) error {
+		ss, err := sw.srv.Sessions(ctx, AllSessions)
+		if err == nil && len(ss) == 0 {
+			err = fmt.Errorf("no sessions")
+		}
+		return err
+	})
+	sw.call("Server.SessionByPID(current)", func(ctx context.Context) error {
+		if current == 0 {
+			return fmt.Errorf("no current session to read")
+		}
+		s, err := sw.srv.SessionByPID(ctx, current)
+		if err == nil && s.PID != current {
+			err = fmt.Errorf("read %d, want %d", s.PID, current)
+		}
+		return err
+	})
+	sw.call("Server.Locks(own)", func(ctx context.Context) error {
+		ls, err := sw.srv.Locks(ctx)
+		if err == nil && !slices.ContainsFunc(ls, func(l *Lock) bool { return l.IsCurrent }) {
+			err = fmt.Errorf("%d locks, none the reading session's", len(ls))
+		}
+		return err
+	})
+}
+
+// sweepStatistics drives the cumulative statistics and progress reads
+// (P6.2): the scratch database has its row, and its fixture's tables,
+// indexes and sequences theirs; pg_stat_io is refused on 15 alone.
+func sweepStatistics(sw *sweep, db *Database) {
+	sw.call("Server.DatabaseStats(scratch)", func(ctx context.Context) error {
+		ds, err := sw.srv.DatabaseStats(ctx)
+		if err == nil && !slices.ContainsFunc(ds, func(d *DatabaseStats) bool { return d.Database == db.Name && d.DatabaseOID != 0 }) {
+			err = fmt.Errorf("%d rows, none for %q", len(ds), db.Name)
+		}
+		return err
+	})
+	sw.call("Server.IOStats(rows)", func(ctx context.Context) error {
+		io, err := sw.srv.IOStats(ctx)
+		if err == nil && len(io) == 0 {
+			err = fmt.Errorf("no rows")
+		}
+		return err
+	})
+	for label, read := range map[string]func(context.Context) error{
+		"Server.BgWriterStats(read)":     func(ctx context.Context) error { _, err := sw.srv.BgWriterStats(ctx); return err },
+		"Server.CheckpointerStats(read)": func(ctx context.Context) error { _, err := sw.srv.CheckpointerStats(ctx); return err },
+		"Server.WALStats(read)":          func(ctx context.Context) error { _, err := sw.srv.WALStats(ctx); return err },
+		"Server.ArchiverStats(read)":     func(ctx context.Context) error { _, err := sw.srv.ArchiverStats(ctx); return err },
+		"Server.Progress(read)":          func(ctx context.Context) error { _, err := sw.srv.Progress(ctx); return err },
+		"Database.Progress(scratch)":     func(ctx context.Context) error { _, err := db.Progress(ctx); return err },
+	} {
+		sw.call(label, read)
+	}
+	app := ObjectFilter{Schema: []TextCriterion{{Op: TextEquals, Value: "app"}}}
+	sw.call("Database.TableStats(app)", func(ctx context.Context) error {
+		ts, err := db.TableStats(ctx, app)
+		if err == nil && !slices.ContainsFunc(ts, func(t *TableStats) bool { return t.Name == "child" && t.OID != 0 }) {
+			err = fmt.Errorf("%d rows, none for app.child", len(ts))
+		}
+		return err
+	})
+	sw.call("Database.IndexStats(app)", func(ctx context.Context) error {
+		xs, err := db.IndexStats(ctx, app)
+		if err == nil && !slices.ContainsFunc(xs, func(x *IndexStats) bool { return x.Name == "child_parent" && x.Table == "child" }) {
+			err = fmt.Errorf("%d rows, none for app.child_parent", len(xs))
+		}
+		return err
+	})
+	sw.call("Database.SequenceStats(app)", func(ctx context.Context) error {
+		ss, err := db.SequenceStats(ctx, app)
+		if err == nil && !slices.ContainsFunc(ss, func(s *SequenceStats) bool { return s.Name == "counter" }) {
+			err = fmt.Errorf("%d rows, none for app.counter", len(ss))
+		}
+		return err
+	})
+}
+
+// sweepStatStatements drives pg_stat_statements (P6.3) in the connected
+// database — the lab's, where the extension is installed (the scratch
+// database has none, which StatStatements reports rather than fails on):
+// the setup read, and the listing under every order, with and without its
+// text. A server without the extension reports it as refused.
+func sweepStatStatements(sw *sweep) {
+	var p *StatStatements
+	sw.call("Database.StatStatements(connected)", func(ctx context.Context) error {
+		var err error
+		p, err = sw.srv.DatabaseRef(sw.srv.CurrentDatabase()).StatStatements(ctx)
+		return err
+	})
+	sw.call("StatStatements.Top(every order)", func(ctx context.Context) error {
+		if p == nil {
+			return fmt.Errorf("no setup read")
+		}
+		if err := p.Available(); err != nil {
+			return refusalf(ErrUnsupportedVersion, "%v", err) // counted as refused, not failed
+		}
+		for order := range statementOrderBy {
+			if _, err := p.Top(ctx, TopStatementsOptions{OrderBy: order, Limit: 3, OmitText: order%2 == 0}); err != nil {
+				return err
+			}
 		}
 		return nil
 	})

@@ -1,0 +1,194 @@
+package pgmo_test
+
+import (
+	"errors"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/radix29/pgmo"
+	"github.com/radix29/pgmo/pgmotest"
+)
+
+// sessionTypes are the session read's column types, in SELECT order, so a
+// NULL column (a timestamp, the blockers) still has its real type.
+var sessionTypes = []uint32{
+	pgtype.Int4OID, pgtype.Int4OID, pgtype.OIDOID, pgtype.TextOID,
+	pgtype.OIDOID, pgtype.TextOID, pgtype.TextOID,
+	pgtype.TextOID, pgtype.TextOID, pgtype.Int4OID,
+	pgtype.TimestamptzOID, pgtype.TimestamptzOID, pgtype.TimestamptzOID, pgtype.TimestamptzOID,
+	pgtype.TextOID, pgtype.TextOID, pgtype.TextOID,
+	pgtype.Int8OID, pgtype.Int8OID, pgtype.Int8OID, pgtype.TextOID, pgtype.TextOID,
+	pgtype.BoolOID, pgtype.BoolOID, pgtype.Int4ArrayOID,
+}
+
+// Every Session field is filled from its own column; a NULL timestamp is the
+// zero time and NULL blockers a nil BlockedBy; the scope is sent as $1.
+func TestSessionsFillEveryField(t *testing.T) {
+	t0 := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
+	f := pgmotest.New(t)
+	f.On("pg_stat_activity", func(pgmotest.Query) pgmotest.Result {
+		return pgmotest.Result{Types: sessionTypes, Rows: [][]any{
+			{int32(101), int32(0), uint32(5), "app", uint32(10), "alice", "psql",
+				"10.0.0.7", "client.lan", int32(50123),
+				t0, t0.Add(time.Second), t0.Add(2 * time.Second), t0.Add(3 * time.Second),
+				"Lock", "relation", "active",
+				int64(4000000000), int64(733), int64(-42), "UPDATE t SET a = 1", "client backend",
+				false, false, []int32{99, 100}},
+			{int32(102), int32(0), uint32(0), "", uint32(0), "", "",
+				"", "", int32(0),
+				nil, nil, nil, nil,
+				"", "", "",
+				int64(0), int64(0), int64(0), "<insufficient privilege>", "",
+				true, true, nil},
+		}}
+	})
+	s := f.Server()
+
+	got, err := s.Sessions(t.Context(), pgmo.ClientSessions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("%d sessions, want 2", len(got))
+	}
+	a := got[0]
+	want := pgmo.Session{
+		PID: 101, DatabaseOID: 5, Database: "app", RoleOID: 10, Role: "alice", ApplicationName: "psql",
+		ClientAddr: "10.0.0.7", ClientHostname: "client.lan", ClientPort: 50123,
+		BackendStart: t0, XactStart: t0.Add(time.Second), QueryStart: t0.Add(2 * time.Second), StateChange: t0.Add(3 * time.Second),
+		WaitEventType: "Lock", WaitEvent: "relation", State: "active",
+		BackendXID: 4000000000, BackendXmin: 733, QueryID: -42, Query: "UPDATE t SET a = 1", BackendType: "client backend",
+		BlockedBy: []int{99, 100},
+	}
+	if !a.BackendStart.Equal(want.BackendStart) || !a.StateChange.Equal(want.StateChange) {
+		t.Errorf("times = %v, %v", a.BackendStart, a.StateChange)
+	}
+	a.BackendStart, a.XactStart, a.QueryStart, a.StateChange = want.BackendStart, want.XactStart, want.QueryStart, want.StateChange
+	if a.PID != want.PID || a.DatabaseOID != want.DatabaseOID || a.Database != want.Database || a.RoleOID != want.RoleOID ||
+		a.Role != want.Role || a.ApplicationName != want.ApplicationName || a.ClientAddr != want.ClientAddr ||
+		a.ClientHostname != want.ClientHostname || a.ClientPort != want.ClientPort || a.WaitEventType != want.WaitEventType ||
+		a.WaitEvent != want.WaitEvent || a.State != want.State || a.BackendXID != want.BackendXID ||
+		a.BackendXmin != want.BackendXmin || a.QueryID != want.QueryID || a.Query != want.Query ||
+		a.BackendType != want.BackendType || a.IsCurrent || a.DetailsHidden || !slices.Equal(a.BlockedBy, want.BlockedBy) {
+		t.Errorf("session = %+v\nwant      %+v", *a, want)
+	}
+	if !a.IsBlocked() {
+		t.Error("IsBlocked false for a session with blockers")
+	}
+	b := got[1]
+	if !b.IsCurrent || !b.DetailsHidden || b.Query != "" || b.BlockedBy != nil || !b.BackendStart.IsZero() || b.IsBlocked() {
+		t.Errorf("hidden session = %+v", *b)
+	}
+
+	if _, err := s.Sessions(t.Context(), pgmo.AllSessions); err != nil {
+		t.Fatal(err)
+	}
+	var scopes []any
+	for _, q := range f.Queries() {
+		if strings.Contains(q.Text, "pg_stat_activity") {
+			scopes = append(scopes, q.Arg(0))
+		}
+	}
+	if !slices.Equal(scopes, []any{true, false}) {
+		t.Errorf("scope args = %v, want [true false]", scopes)
+	}
+}
+
+// No row for a PID is ErrNotFound.
+func TestSessionByPIDNotFound(t *testing.T) {
+	f := pgmotest.New(t)
+	f.On("pg_stat_activity", func(pgmotest.Query) pgmotest.Result { return pgmotest.Result{Types: sessionTypes} })
+	if _, err := f.Server().SessionByPID(t.Context(), 7); !errors.Is(err, pgmo.ErrNotFound) {
+		t.Errorf("SessionByPID of no session: %v, want ErrNotFound", err)
+	}
+}
+
+// Every Lock field is filled from its own column; Database.Locks reads in
+// its own database.
+func TestLocksFillEveryField(t *testing.T) {
+	t0 := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
+	types := []uint32{
+		pgtype.Int4OID, pgtype.TextOID, pgtype.TextOID, pgtype.BoolOID, pgtype.TimestamptzOID, pgtype.BoolOID,
+		pgtype.OIDOID, pgtype.TextOID, pgtype.OIDOID, pgtype.TextOID, pgtype.TextOID,
+		pgtype.Int4OID, pgtype.Int2OID, pgtype.TextOID, pgtype.Int8OID,
+		pgtype.OIDOID, pgtype.OIDOID, pgtype.Int2OID, pgtype.TextOID, pgtype.BoolOID,
+	}
+	row := []any{int32(101), "tuple", "ShareLock", false, t0, false,
+		uint32(5), "app", uint32(16400), "public", "t",
+		int32(3), int16(7), "", int64(3000000000),
+		uint32(1259), uint32(16400), int16(2), "4/12", true}
+	f := pgmotest.New(t)
+	f.Database("other").On("pg_locks", func(pgmotest.Query) pgmotest.Result { return pgmotest.Result{Types: types, Rows: [][]any{row}} })
+	f.On("pg_locks", func(pgmotest.Query) pgmotest.Result { return pgmotest.Result{Types: types, Rows: [][]any{row}} })
+	s := f.Server()
+
+	for name, read := range map[string]func() ([]*pgmo.Lock, error){
+		"Server":   func() ([]*pgmo.Lock, error) { return s.Locks(t.Context()) },
+		"Database": func() ([]*pgmo.Lock, error) { return s.DatabaseRef("other").Locks(t.Context()) },
+	} {
+		got, err := read()
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		want := pgmo.Lock{PID: 101, LockType: "tuple", Mode: "ShareLock", WaitStart: t0,
+			DatabaseOID: 5, Database: "app", RelationOID: 16400, RelationSchema: "public", RelationName: "t",
+			Page: 3, Tuple: 7, TransactionID: 3000000000, ClassID: 1259, ObjID: 16400, ObjSubID: 2,
+			VirtualTransaction: "4/12", IsCurrent: true}
+		if len(got) != 1 || !got[0].WaitStart.Equal(t0) {
+			t.Fatalf("%s: %+v", name, got)
+		}
+		l := *got[0]
+		l.WaitStart = t0
+		if l != want {
+			t.Errorf("%s: lock = %+v\nwant   %+v", name, l, want)
+		}
+	}
+	if len(f.Database("other").Queries()) != 1 {
+		t.Errorf("Database.Locks sent %d statements to its database, want 1", len(f.Database("other").Queries()))
+	}
+}
+
+// tree renders a blocking tree as "pid(children…)" for comparison; a blocker
+// not among the sessions is marked "?".
+func tree(nodes []*pgmo.BlockingNode) string {
+	var b strings.Builder
+	for i, n := range nodes {
+		if i > 0 {
+			b.WriteString(" ")
+		}
+		if n.Session == nil {
+			b.WriteString("?")
+		}
+		b.WriteString(strconv.Itoa(n.PID))
+		if len(n.Blocked) > 0 {
+			b.WriteString("(" + tree(n.Blocked) + ")")
+		}
+	}
+	return b.String()
+}
+
+func TestBlockingTree(t *testing.T) {
+	ss := func(pid int, by ...int) *pgmo.Session { return &pgmo.Session{PID: pid, BlockedBy: by} }
+	for _, c := range []struct {
+		name     string
+		sessions []*pgmo.Session
+		want     string
+	}{
+		{"none", []*pgmo.Session{ss(1), ss(2)}, ""},
+		{"chain", []*pgmo.Session{ss(3, 2), ss(1), ss(2, 1), ss(9)}, "1(2(3))"},
+		{"two heads", []*pgmo.Session{ss(5, 4), ss(4), ss(2, 1), ss(1), ss(3, 1)}, "1(2 3) 4(5)"},
+		{"waits on two", []*pgmo.Session{ss(1), ss(2), ss(3, 1, 2)}, "1(3) 2(3)"},
+		{"blocker not listed", []*pgmo.Session{ss(3, 7)}, "?7(3)"},
+		{"cycle", []*pgmo.Session{ss(2, 1), ss(1, 2)}, "1(2)"},
+		{"cycle with a waiter", []*pgmo.Session{ss(3, 2), ss(2, 1), ss(1, 2)}, "1(2(3))"},
+		{"nil session", []*pgmo.Session{nil, ss(2, 1), ss(1)}, "1(2)"},
+	} {
+		if got := tree(pgmo.BlockingTree(c.sessions)); got != c.want {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
+	}
+}

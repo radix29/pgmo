@@ -115,7 +115,17 @@ Module `github.com/radix29/pgmo`, MIT.
   `ScriptRule`/`ScriptStatisticsObject` in `scripter_rule.go`; P5.3's
   `ScriptDatabaseObjects`/`ScriptDatabaseObjectList` in
   `scripter_database_objects.go`, its `pg_depend` order and loop repairs in
-  `scripter_database_order.go`, read in one snapshot (`renderSnapshot`)).
+  `scripter_database_order.go`, read in one snapshot (`renderSnapshot`); P5.4's fidelity oracle
+  against `pg_dump` in `live_scripter_fidelity_test.go`; P5.5's comment-safety
+  sweep of every comment-writing site in `comment_safe_test.go`; P6 started:
+  P6.1's `Sessions`, `SessionByPID`, `Locks` (Server and Database),
+  `BlockingTree`, `CancelBackend`, `TerminateBackend` in `activity.go`;
+  P6.2's cumulative statistics — `DatabaseStats`, `IOStats`,
+  `BgWriterStats`, `CheckpointerStats`, `WALStats`, `ArchiverStats` in
+  `cumulative_stats.go`, `Database.TableStats`/`IndexStats`/`SequenceStats`
+  in `relation_stats.go`, `Server.Progress`/`Database.Progress` in
+  `progress.go`; P6.3's `Database.StatStatements`/`StatStatementsRef`,
+  `StatStatements.Available`/`Top`/`Reset` in `stat_statements.go`).
   The plan for pgmo *and* pgMS is
   `~/go/pgms/docs/PLAN.md` (`docs/PLAN.md` here points to it); pgmo owns
   phases P1–P6 and shares P14–P16.
@@ -245,7 +255,10 @@ section overrides them. In short:
 - **A write goes through `s.exec` / `s.execIn`** (`script.go`), never
   `Querier.Exec` directly, so `WithScript` captures it; args bind `$N`
   and are scripted by `bindScriptArgs`. `createdObject`, `setIfApplied`,
-  `execSecret` — as gosmo (`ARCHITECTURE.md` § Script mode).
+  `execSecret` — as gosmo (`ARCHITECTURE.md` § Script mode). **A new
+  exported write gets a `scriptChanges` case** (`script_changes_test.go`):
+  under `WithScript` it must capture from handles alone, send nothing and
+  leave its receiver as it was — a pgMS dialog's Script Changes (P5.6).
 - **`CreateX(ctx, CreateXRequest) (*X, error)`; `XChanges` for partial alters;
   `XSpec` for a part; writes are methods on the handle.**
 - **Catalog state is exported fields.** Only derivations and back-pointers

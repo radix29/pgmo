@@ -49,9 +49,18 @@ until P16.2.
 
 ## Scripter fidelity
 
-To be measured against `pg_dump --schema-only` (`PLAN.md` P5.4); an ad-hoc
-diff of `TestLiveScripter`'s fixture showed none on pg15 and pg18. Known
-gaps of P5.1 (`ARCHITECTURE.md` § Scripter):
+Measured against `pg_dump --schema-only` by `TestLiveScriptFidelity`
+(`PLAN.md` P5.4, `ARCHITECTURE.md` § Scripter › Fidelity oracle): its
+`fidelityGaps` are the differences it sees — operator classes and families
+(and an index on one), a partition's own column default, `SET STORAGE`,
+`SET COMPRESSION`, per-column `attoptions`, identity sequence options, a
+typed table, replica identity, a domain's NOT NULL name (17+), a table's
+NOT NULL name (18+) — on pg15–pg18 (2026-11-29, pg_dump 18.6); nothing else
+in the fixture differs. Closing a gap: delete its `fidelityGaps` entry and
+its line here. The fixture cannot show what pgmo does not read and pg_dump
+writes only with options or providers the lab lacks (security labels, a
+table access method other than heap). Known gaps of P5.1
+(`ARCHITECTURE.md` § Scripter):
 
 - **Not restated, because not read:** a column's `SET STORAGE` against its
   type's default, `attcompression`, per-column `attoptions`, replica
@@ -110,9 +119,6 @@ at the object named:
   database's own comment, ACL and settings (`ScriptDatabase`), roles and
   tablespaces (`ServerScripter`). A dropped `public` schema is not
   restated: the replay's database has one.
-- **A materialized view is written `WITH DATA` when populated** (its own
-  script's rule), so the replay runs its query; `pg_dump --schema-only`
-  writes `WITH NO DATA`. P5.4 decides.
 
 ## Per-database pools: accepted limits
 
