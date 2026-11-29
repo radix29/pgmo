@@ -298,6 +298,10 @@ func scriptChanges(s *pgmo.Server) map[string]scriptChange {
 			_, err := s.TerminateBackend(ctx, 4242, time.Second)
 			return err
 		}},
+		"Server.RotateLogFile": {nil, func(ctx context.Context) error {
+			_, err := s.RotateLogFile(ctx)
+			return err
+		}},
 		"Server.ApplyPrivileges": {nil, func(ctx context.Context) error { return s.ApplyPrivileges(ctx, db.Securable(), grant) }},
 		"Server.CreateDatabase": {nil, func(ctx context.Context) error {
 			h, err := s.CreateDatabase(ctx, pgmo.CreateDatabaseRequest{Name: "new"})

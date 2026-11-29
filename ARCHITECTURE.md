@@ -2721,6 +2721,90 @@ hidden rows and is refused the reset, `MinMaxOnly` on 1.11+ /
 entry — never the lab's other statements), `sweepStatStatements`. Green on
 pg15–pg18.
 
+### Server log (`server_log.go`, `server_log_parse.go`)
+
+Landed P6.4. gosmo's error log (`EnumErrorLogs`, `ReadLog`,
+`CycleErrorLog`) adapted: the server's log files, as far as SQL reaches
+them. Only the **logging collector** (`logging_collector`, set at start)
+writes files SQL can list and read; without it the log is the server's
+stderr, which no function reaches, and pgmo reads the server's filesystem
+only through the functions the server offers.
+
+- **`Server.ServerLog(ctx)`** — the settings (`logging_collector`,
+  `log_destination` → `Formats`, `log_directory`, `log_filename`,
+  `log_line_prefix`, `log_timezone`, `lc_messages`) as `pg_settings` rows,
+  the role's privileges on the four functions (`CanList`,
+  `CanNameCurrent`, `CanRead`, `CanRotate`) and the current file of each
+  format (`pg_current_logfile`). Readable by any role: a hidden setting is
+  a missing row (`SettingsHidden` for `log_directory`/`log_filename`,
+  superuser-only but for `pg_read_all_settings`). `Available` refuses
+  (`ErrUnsupported`) only a collector that is off; `Parser(format)` builds a
+  `LogParser` from the settings.
+- **`Server.LogFiles(ctx)`** — `pg_ls_logdir()` newest first, `Path` =
+  `log_directory/name` (the form `pg_current_logfile` returns and
+  `pg_read_binary_file` takes), `Format` by suffix (`LogFormatOf`: `.csv`,
+  `.json`, else stderr), `Current` by comparing paths. A missing directory
+  (58P01) lists nothing.
+- **`LogFile.Read(ctx, offset, length)`** — one statement:
+  `pg_stat_file($1, true)` for the size, then `pg_read_binary_file` at
+  the resolved offset, so `LogChunk.Offset` and `FileSize` agree. A
+  negative offset counts from the end (a tail), as the server's does;
+  bytes, not text, so a chunk may end mid-character. Missing →
+  `ErrNotFound`. **`Server.LogFileRef(path)`** is the lookup-free handle.
+- **`Server.RotateLogFile(ctx)`** — `pg_rotate_logfile()` through
+  `signalBackend` (`execScan`, captured under `WithScript`).
+
+**The privilege trap.** PostgreSQL checks EXECUTE on a function when it
+*prepares* the expression, not when it evaluates it: a call under
+`CASE WHEN has_function_privilege(…) THEN f() END` still fails 42501 for a
+role without it. So `pg_current_logfile` (superuser; `pg_monitor` from
+17) is sent only after a separate privilege read: `ServerLog` reads the
+privileges, then the current files if allowed; `LogFiles` asks first and
+sends the listing with `false` in place of the comparison otherwise.
+
+**Parsing** (`LogParser`, pure Go). `Feed` consecutive chunks, get the
+entries they complete; `Flush` at the end (a stderr entry is complete only
+when the next begins, since continuation lines may follow); `Reset(offset)`
+to start mid-file, skipping the line it falls in and any continuation of an
+earlier entry (csvlog resynchronises on a line starting with its
+timestamp, since the offset may be inside a quoted field). The collector
+writes each entry whole, so entries never interleave.
+
+- *csvlog*: records split at a newline outside quotes, `encoding/csv`;
+  the 26 columns are the same on 15–18 (`csvColumns`).
+- *jsonlog*: one object per line; absent keys are absent fields;
+  `state_code` is left out for 00000 and restored; `func_name`,
+  `file_name`, `file_line_num` join into csvlog's `location` form.
+- *stderr*: `log_line_prefix` compiled to a regexp (`compileLinePrefix`):
+  every escape with its padding, `%q`'s optional tail, `%%`; names match
+  lazily, the label (`\p{Lu}[\p{Lu}\p{N}]*:  `) anchors the end. A line
+  with a tab continues the last field; `DETAIL`/`HINT`/`CONTEXT`/
+  `STATEMENT`/`QUERY`/`LOCATION` lines of the same PID attach to the held
+  entry; verbose's `SQLSTATE: ` before the message is taken out; any other
+  line is an entry of its own. The labels are English: under another
+  `lc_messages` continuation lines read as entries.
+- *Times*: the zone is an abbreviation of `log_timezone`, resolved through
+  that zone's `time.Location` (searching ±3 h and ±24 h for the
+  abbreviation, so the repeated hour when DST ends reads right), numeric
+  forms, UTC/GMT; with no zone database (Windows without `time/tzdata`) an
+  unknown abbreviation reads as UTC.
+
+Tests: `server_log_test.go` (every setup field, `pg_current_logfile`
+never sent to a role that may not; listing fields, both listing forms,
+58P01 → none, 42501 kept; Read's binds, resolved offset, `ErrNotFound`,
+refusals sending nothing); `server_log_parse_test.go` over
+`testdata/server_log/pg{15,18}.{log,csv,json}` — one log written in all
+three formats by a scratch cluster (Europe/Berlin, verbose errors,
+multi-line statement, detail and context): the three parse to the same
+entries field for field, every chunk size gives the whole file's entries
+and offsets, every start offset gives the right suffix, prefix escapes,
+DST times; seven parser mutations caught. `TestLiveServerLog` (a warning of
+its own found parsed in every format's current file, a tail, a missing
+file, a plain role refused, a `pg_monitor` member listing and naming the
+current files from 17 only, rotation) — green on pg15 and pg18 scratch
+clusters with the collector on; skipped on the lab clusters, whose collector
+is off (`OPEN-THREADS.md`). `sweepServerLog`.
+
 ### Version sweep (`live_versionsweep_test.go`)
 
 gosmo's `TestLiveVersionSweep`, landed P3.8: call every read pgmo sends
@@ -2744,6 +2828,11 @@ privileges, each call then its own transaction opened by `SET LOCAL ROLE`, so
 one failure does not abort the next. Each pass reports calls made, failures,
 and pgmo's own `ErrUnsupportedVersion` refusals apart (the gate working, not
 a defect), and logs every label called.
+
+A read the server refuses a role without some privilege is named in
+`sweepPrivileged` (`Server.LogFiles`, `LogFile.Read`, P6.4): under the
+plain role its permission error (42501) counts as refused, any other
+error still fails; an entry must name a `sweepMustCall` read.
 
 Two halves, as gosmo:
 

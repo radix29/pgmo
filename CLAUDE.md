@@ -125,7 +125,10 @@ Module `github.com/radix29/pgmo`, MIT.
   `cumulative_stats.go`, `Database.TableStats`/`IndexStats`/`SequenceStats`
   in `relation_stats.go`, `Server.Progress`/`Database.Progress` in
   `progress.go`; P6.3's `Database.StatStatements`/`StatStatementsRef`,
-  `StatStatements.Available`/`Top`/`Reset` in `stat_statements.go`).
+  `StatStatements.Available`/`Top`/`Reset` in `stat_statements.go`; P6.4's
+  `ServerLog`, `LogFiles`, `LogFileRef`, `LogFile.Read`, `RotateLogFile` in
+  `server_log.go` and `LogParser` (stderr/csvlog/jsonlog) in
+  `server_log_parse.go`).
   The plan for pgmo *and* pgMS is
   `~/go/pgms/docs/PLAN.md` (`docs/PLAN.md` here points to it); pgmo owns
   phases P1–P6 and shares P14–P16.
@@ -245,6 +248,9 @@ section overrides them. In short:
   Prefer a bound parameter (`$1`) wherever PostgreSQL accepts one.
 - **Comment safety**: names written into `--` or `/* */` comments go through
   `pgsql.CommentSafe`/`BlockCommentSafe` (PostgreSQL block comments nest).
+- **A `CASE` does not guard a function call's privilege**: EXECUTE is
+  checked when the expression is prepared. Ask `has_function_privilege`
+  first and leave the call out of the statement (`server_log.go`).
 - **Version gates only through `version_gate.go`** (`atLeast`/`before`/
   `colSince`/`colUntil` on `server_version_num`). Never gate at or below 15.
   An extension's columns gate on its installed version (`extensionAtLeast`),

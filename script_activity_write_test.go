@@ -12,6 +12,7 @@ import (
 
 // The signals (activity.go, P6.1): a PID binds as $1, the wait as whole
 // milliseconds in $2. Nothing in them is a name, so there is nothing to quote.
+// RotateLogFile (server_log.go, P6.4) signals the logging collector.
 func TestScriptActivityWrites(t *testing.T) {
 	f := pgmotest.New(t)
 	s := f.Server()
@@ -35,6 +36,13 @@ func TestScriptActivityWrites(t *testing.T) {
 			}
 			return err
 		}, `SELECT pg_catalog.pg_terminate_backend(4242, 2500)`},
+		{"rotate the log file", func(ctx context.Context) error {
+			ok, err := s.RotateLogFile(ctx)
+			if ok {
+				t.Error("RotateLogFile under WithScript reported a rotation")
+			}
+			return err
+		}, `SELECT pg_catalog.pg_rotate_logfile()`},
 	})
 }
 

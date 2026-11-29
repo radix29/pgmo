@@ -359,6 +359,7 @@ func TestLiveVersionSweep(t *testing.T) {
 			sweepActivity(sw)
 			sweepStatistics(sw, db)
 			sweepStatStatements(sw)
+			sweepServerLog(sw)
 			sw.checkCoverage()
 
 			slices.Sort(sw.failed)
@@ -2096,5 +2097,32 @@ func sweepStatStatements(sw *sweep) {
 			}
 		}
 		return nil
+	})
+}
+
+// sweepServerLog drives the server log (P6.4): the settings, the listing
+// (empty, not failed, with no log directory) and a read of the newest
+// file's head and tail. A server with no file to read reports the read as
+// refused.
+func sweepServerLog(sw *sweep) {
+	sw.call("Server.ServerLog", func(ctx context.Context) error {
+		_, err := sw.srv.ServerLog(ctx)
+		return err
+	})
+	var files []*LogFile
+	sw.call("Server.LogFiles", func(ctx context.Context) error {
+		var err error
+		files, err = sw.srv.LogFiles(ctx)
+		return err
+	})
+	sw.call("LogFile.Read(head and tail)", func(ctx context.Context) error {
+		if len(files) == 0 {
+			return refusalf(ErrUnsupportedVersion, "no log file to read (logging_collector off, or not listed for the role)") // counted as refused, not failed
+		}
+		if _, err := files[0].Read(ctx, 0, 256); err != nil {
+			return err
+		}
+		_, err := files[0].Read(ctx, -256, 256)
+		return err
 	})
 }

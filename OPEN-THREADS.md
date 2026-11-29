@@ -47,6 +47,14 @@ replication (`pg_stat_wal_receiver`) is fake-tested only, as is
 (by the services' administrator roles) is a hint checked only against the fake
 until P16.2.
 
+The lab's logging collector is off (2026-11-29): `logging_collector = on`
+and `log_destination = 'stderr,csvlog,jsonlog'` are set with `ALTER SYSTEM`
+on all four clusters but wait for a restart, so `TestLiveServerLog` skips
+there and the sweep's `LogFile.Read` is refused. P6.4 was verified on
+scratch pg15 and pg18 clusters (initdb under `/tmp` on the lab hosts,
+reached through an ssh-forwarded socket). After the restart, run
+`TestLiveServerLog` on pg15–pg18.
+
 ## Scripter fidelity
 
 Measured against `pg_dump --schema-only` by `TestLiveScriptFidelity`

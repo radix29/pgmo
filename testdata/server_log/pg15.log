@@ -1,0 +1,28 @@
+2026-11-29 20:36:24.909 CET [1357478] LOG:  starting PostgreSQL 15.20 (Ubuntu 15.20-1.pgdg24.04+1) on x86_64-pc-linux-gnu, compiled by gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, 64-bit
+2026-11-29 20:36:24.910 CET [1357478] LOG:  listening on Unix socket "/tmp/p64-pg15/.s.PGSQL.5415"
+2026-11-29 20:36:24.915 CET [1357491] LOG:  database system was shut down at 2026-11-29 20:36:24 CET
+2026-11-29 20:36:24.925 CET [1357478] LOG:  database system is ready to accept connections
+2026-11-29 20:36:40.166 CET [1357734] radu@postgres ERROR:  22012: division by zero
+2026-11-29 20:36:40.166 CET [1357734] radu@postgres LOCATION:  int4div, int.c:869
+2026-11-29 20:36:40.166 CET [1357734] radu@postgres STATEMENT:  SELECT 1/0;
+2026-11-29 20:36:40.166 CET [1357734] radu@postgres ERROR:  42P01: relation "no_such_table" does not exist at character 17
+2026-11-29 20:36:40.166 CET [1357734] radu@postgres LOCATION:  parserOpenTable, parse_relation.c:1392
+2026-11-29 20:36:40.166 CET [1357734] radu@postgres STATEMENT:  SELECT *
+	  FROM no_such_table
+	  WHERE x = 'multi
+	line';
+2026-11-29 20:36:40.169 CET [1357734] radu@postgres WARNING:  01000: warn
+2026-11-29 20:36:40.169 CET [1357734] radu@postgres DETAIL:  two
+	line detail
+2026-11-29 20:36:40.169 CET [1357734] radu@postgres HINT:  a hint
+2026-11-29 20:36:40.169 CET [1357734] radu@postgres CONTEXT:  PL/pgSQL function inline_code_block line 1 at RAISE
+2026-11-29 20:36:40.169 CET [1357734] radu@postgres LOCATION:  exec_stmt_raise, pl_exec.c:3907
+2026-11-29 20:36:40.170 CET [1357734] radu@postgres NOTICE:  00000: logged notice
+2026-11-29 20:36:40.170 CET [1357734] radu@postgres CONTEXT:  PL/pgSQL function inline_code_block line 1 at RAISE
+2026-11-29 20:36:40.170 CET [1357734] radu@postgres LOCATION:  exec_stmt_raise, pl_exec.c:3907
+2026-11-29 20:36:40.173 CET [1357734] radu@postgres ERROR:  22012: division by zero
+2026-11-29 20:36:40.173 CET [1357734] radu@postgres CONTEXT:  SQL expression "(SELECT 1/0)"
+	PL/pgSQL function f() line 1 at RETURN
+2026-11-29 20:36:40.173 CET [1357734] radu@postgres LOCATION:  int4div, int.c:869
+2026-11-29 20:36:40.173 CET [1357734] radu@postgres STATEMENT:  SELECT f();
+2026-11-29 20:36:40.174 CET [1357734] radu@postgres WARNING:  PID -1 is not a PostgreSQL backend process

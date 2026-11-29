@@ -79,6 +79,7 @@ var sweepSkip = map[string]string{
 	"Role.Drop":                   "DROP ROLE",
 	"Role.ClearPassword":          "ALTER ROLE … PASSWORD NULL",
 	"Role.ResetAllParameters":     "ALTER ROLE … RESET ALL",
+	"Server.RotateLogFile":        "SELECT pg_rotate_logfile()",
 	"Tablespace.Drop":             "DROP TABLESPACE",
 }
 
@@ -377,6 +378,11 @@ var sweepReaders = map[string]string{
 	// pg_stat_statements (P6.3): the setup read and the listing.
 	"Database.StatStatements": "Database.StatStatements",
 	"StatStatements.Top":      "StatStatements.Top",
+
+	// The server log (P6.4): the settings, the listing and a read.
+	"Server.ServerLog": "Server.ServerLog",
+	"Server.LogFiles":  "Server.LogFiles",
+	"LogFile.Read":     "LogFile.Read",
 }
 
 // sweepMustCall names every read the live sweep must reach, by hand or
@@ -604,6 +610,29 @@ var sweepMustCall = []string{
 	// its text.
 	"Database.StatStatements",
 	"StatStatements.Top",
+
+	// The server log (P6.4), by hand: the settings, the listing and a read
+	// of the newest file, head and tail.
+	"Server.ServerLog",
+	"Server.LogFiles",
+	"LogFile.Read",
+}
+
+// sweepPrivileged names the reads the server refuses a role without some
+// privilege, → which. Under the sweep's plain role their permission error
+// counts as refused, not failed; any other error still fails.
+var sweepPrivileged = map[string]string{
+	"Server.LogFiles": "pg_ls_logdir: superuser or pg_monitor",
+	"LogFile.Read":    "pg_read_binary_file: superuser or a grant",
+}
+
+// sweepMethod is the "<type>.<method>" a sweep label begins with: the label
+// up to its first space or parenthesis.
+func sweepMethod(label string) string {
+	if i := strings.IndexAny(label, " ("); i >= 0 {
+		return label[:i]
+	}
+	return label
 }
 
 // readHelpers are the read paths of statement.go and rows.go: every read
@@ -654,6 +683,10 @@ func (sw *sweep) call(label string, fn func(ctx context.Context) error) {
 	case errors.Is(err, ErrUnsupportedVersion):
 		// pgmo declining a feature the server is too old for is the gate
 		// working, not a defect — the point of sweeping the oldest major.
+		sw.refused = append(sw.refused, fmt.Sprintf("%s: %v", label, err))
+	case sw.role != "" && IsPermissionDenied(err) && sweepPrivileged[sweepMethod(label)] != "":
+		// The server refusing the plain role a read documented as
+		// privileged is the server's rule, not pgmo's defect.
 		sw.refused = append(sw.refused, fmt.Sprintf("%s: %v", label, err))
 	default:
 		sw.failed = append(sw.failed, fmt.Sprintf("%s: %v", label, err))
@@ -778,6 +811,11 @@ func checkSweepKeys(t *testing.T) {
 // for the next live run.
 func TestSweepSkipNamesRealMethods(t *testing.T) {
 	checkSweepKeys(t)
+	for key := range sweepPrivileged {
+		if !slices.Contains(sweepMustCall, key) {
+			t.Errorf("sweepPrivileged names %s, which is no read the sweep must call — stale entry", key)
+		}
+	}
 }
 
 // TestSweepCoversEveryRead: every function sending a read is in sweepReaders,
