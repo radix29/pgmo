@@ -128,7 +128,20 @@ Module `github.com/radix29/pgmo`, MIT.
   `StatStatements.Available`/`Top`/`Reset` in `stat_statements.go`; P6.4's
   `ServerLog`, `LogFiles`, `LogFileRef`, `LogFile.Read`, `RotateLogFile` in
   `server_log.go` and `LogParser` (stderr/csvlog/jsonlog) in
-  `server_log_parse.go`).
+  `server_log_parse.go`; P6.5's `Database.Explain`, `ExplainOptions` in
+  `explain.go`, `ParseExplainJSON` and the plan tree in `explain_plan.go`,
+  `sendText` in `statement.go`; P6.6's `Database.Vacuum`/`Analyze`/
+  `Reindex`/`ReindexSystem`/`ReindexSchema`/`Cluster` and the `Table` and
+  `MaterializedView` forms in `maintenance.go`, the pgstattuple and amcheck
+  reads `TupleStats`, `ApproxTupleStats`, `BTreeIndexStats`, `CheckIndex`,
+  `CheckHeap` in `maintenance_check.go`; P6.7's `Database.CopyColumns`,
+  `CopyFrom`, `CopyFromReader`, `CopyTo`, `CopyQueryTo` in `copy.go`, the
+  value converters `CopyColumn.Text` and `CopyValueError` in
+  `copy_value.go`, `copyIn`/`copyOut` in `statement.go`; P6.8's
+  `Server.Settings`/`SettingByName`/`SettingRef`, `FileSettings` in
+  `setting.go`, `Setting.AlterSystemSet`/`AlterSystemReset`,
+  `Server.AlterSystemResetAll`, `ReloadConfiguration` in
+  `setting_write.go`).
   The plan for pgmo *and* pgMS is
   `~/go/pgms/docs/PLAN.md` (`docs/PLAN.md` here points to it); pgmo owns
   phases P1–P6 and shares P14–P16.

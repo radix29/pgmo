@@ -77,6 +77,7 @@ func scriptChanges(s *pgmo.Server) map[string]scriptChange {
 	mv := d.MaterializedViewRef("app", "mv")
 	pol := d.PolicyRef("app", "t", "p")
 	pss := d.StatStatementsRef("public")
+	setting := s.SettingRef("work_mem")
 	pr := d.ProcedureRef("app", "p", nil)
 	r := s.RoleRef("r")
 	sch := d.SchemaRef("app")
@@ -226,6 +227,36 @@ func scriptChanges(s *pgmo.Server) map[string]scriptChange {
 		"MaterializedView.DropIndex": {mv, func(ctx context.Context) error {
 			return mv.DropIndex(ctx, "i", pgmo.DropIndexOptions{})
 		}},
+		// Maintenance (maintenance.go, P6.6)
+		"Database.Vacuum": {db, func(ctx context.Context) error {
+			return db.Vacuum(ctx, pgmo.VacuumOptions{Analyze: true}, pgmo.MaintenanceTarget{Schema: "app", Name: "t", Columns: []string{"a"}})
+		}},
+		"Database.Analyze":       {db, func(ctx context.Context) error { return db.Analyze(ctx, pgmo.AnalyzeOptions{}) }},
+		"Database.Reindex":       {db, func(ctx context.Context) error { return db.Reindex(ctx, pgmo.ReindexOptions{}) }},
+		"Database.ReindexSystem": {db, func(ctx context.Context) error { return db.ReindexSystem(ctx) }},
+		"Database.ReindexSchema": {db, func(ctx context.Context) error {
+			return db.ReindexSchema(ctx, "app", pgmo.ReindexOptions{Concurrently: true})
+		}},
+		"Database.Cluster":        {db, func(ctx context.Context) error { return db.Cluster(ctx) }},
+		"Table.Vacuum":            {tb, func(ctx context.Context) error { return tb.Vacuum(ctx, pgmo.VacuumOptions{Full: true}) }},
+		"Table.Analyze":           {tb, func(ctx context.Context) error { return tb.Analyze(ctx, pgmo.AnalyzeOptions{SkipLocked: true}) }},
+		"Table.Reindex":           {tb, func(ctx context.Context) error { return tb.Reindex(ctx, pgmo.ReindexOptions{}) }},
+		"Table.ReindexIndex":      {tb, func(ctx context.Context) error { return tb.ReindexIndex(ctx, "i", pgmo.ReindexOptions{}) }},
+		"Table.Cluster":           {tb, func(ctx context.Context) error { return tb.Cluster(ctx, pgmo.ClusterOptions{Index: "i"}) }},
+		"MaterializedView.Vacuum": {mv, func(ctx context.Context) error { return mv.Vacuum(ctx, pgmo.VacuumOptions{}) }},
+		"MaterializedView.Analyze": {mv, func(ctx context.Context) error {
+			return mv.Analyze(ctx, pgmo.AnalyzeOptions{})
+		}},
+		"MaterializedView.Reindex": {mv, func(ctx context.Context) error {
+			return mv.Reindex(ctx, pgmo.ReindexOptions{Concurrently: true})
+		}},
+		"MaterializedView.ReindexIndex": {mv, func(ctx context.Context) error {
+			return mv.ReindexIndex(ctx, "i", pgmo.ReindexOptions{})
+		}},
+		"MaterializedView.Cluster": {mv, func(ctx context.Context) error {
+			return mv.Cluster(ctx, pgmo.ClusterOptions{})
+		}},
+
 		"MaterializedView.Refresh": {mv, func(ctx context.Context) error {
 			return mv.Refresh(ctx, pgmo.RefreshMaterializedViewOptions{})
 		}},
@@ -302,7 +333,14 @@ func scriptChanges(s *pgmo.Server) map[string]scriptChange {
 			_, err := s.RotateLogFile(ctx)
 			return err
 		}},
-		"Server.ApplyPrivileges": {nil, func(ctx context.Context) error { return s.ApplyPrivileges(ctx, db.Securable(), grant) }},
+		"Server.ReloadConfiguration": {nil, func(ctx context.Context) error {
+			_, err := s.ReloadConfiguration(ctx)
+			return err
+		}},
+		"Server.AlterSystemResetAll": {nil, func(ctx context.Context) error { return s.AlterSystemResetAll(ctx) }},
+		"Setting.AlterSystemSet":     {setting, func(ctx context.Context) error { return setting.AlterSystemSet(ctx, "64MB") }},
+		"Setting.AlterSystemReset":   {setting, func(ctx context.Context) error { return setting.AlterSystemReset(ctx) }},
+		"Server.ApplyPrivileges":     {nil, func(ctx context.Context) error { return s.ApplyPrivileges(ctx, db.Securable(), grant) }},
 		"Server.CreateDatabase": {nil, func(ctx context.Context) error {
 			h, err := s.CreateDatabase(ctx, pgmo.CreateDatabaseRequest{Name: "new"})
 			return created(h, err, "new")

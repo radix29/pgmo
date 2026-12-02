@@ -26,6 +26,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"reflect"
 	"slices"
@@ -44,6 +45,9 @@ var sweepSchema = []string{
 	`CREATE SCHEMA app`,
 	`CREATE EXTENSION citext SCHEMA app`,
 	`CREATE EXTENSION postgres_fdw`,
+	`CREATE SCHEMA tools`,
+	`CREATE EXTENSION amcheck SCHEMA tools`,
+	`CREATE EXTENSION pgstattuple SCHEMA tools`,
 	`CREATE TABLE app.parent (id integer PRIMARY KEY, name app.citext NOT NULL UNIQUE, amount numeric(18,2))`,
 	`CREATE TABLE app.child (id integer PRIMARY KEY, parent_id integer NOT NULL REFERENCES app.parent,
 	   note text, CONSTRAINT child_id_positive CHECK (id > 0))`,
@@ -321,6 +325,10 @@ func TestLiveVersionSweep(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	workMem, err := srv.SettingByName(ctx, "work_mem")
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	for _, role := range []string{"", plain} {
 		name := "connected role"
@@ -334,7 +342,8 @@ func TestLiveVersionSweep(t *testing.T) {
 				"Trigger": trig, "EventTrigger": evt, "Extension": citext,
 				"Tablespace": pgDefault, "Collation": sweepC, "TextSearchParser": tsParser, "TextSearchTemplate": tsTemplate,
 				"TextSearchDictionary": tsDict, "TextSearchConfiguration": tsConfig, "Language": lang, "Cast": cast, "Operator": op,
-				"ForeignDataWrapper": fdw, "ForeignServer": remoteServer, "UserMapping": mapping, "ForeignTable": remote} {
+				"ForeignDataWrapper": fdw, "ForeignServer": remoteServer, "UserMapping": mapping, "ForeignTable": remote,
+				"Setting": workMem} {
 				sw.reflectSweep(typeName, scratch, recv)
 			}
 			sweepServerReads(sw, scratch)
@@ -360,6 +369,10 @@ func TestLiveVersionSweep(t *testing.T) {
 			sweepStatistics(sw, db)
 			sweepStatStatements(sw)
 			sweepServerLog(sw)
+			sweepExplain(sw, db)
+			sweepMaintenanceChecks(sw, db)
+			sweepCopy(sw, db)
+			sweepSettings(sw)
 			sw.checkCoverage()
 
 			slices.Sort(sw.failed)
@@ -2123,6 +2136,134 @@ func sweepServerLog(sw *sweep) {
 			return err
 		}
 		_, err := files[0].Read(ctx, -256, 256)
+		return err
+	})
+}
+
+// sweepExplain drives EXPLAIN (P6.5) on a catalog query any role may run:
+// the estimated plan, the analyzed plan with every option every supported
+// release has, a generic plan of text holding $1 (16+) and the planner's
+// memory with serialization (17+), which an older server reports as
+// refused.
+func sweepExplain(sw *sweep, db *Database) {
+	const stmt = "SELECT c.relname FROM pg_catalog.pg_class c WHERE c.relkind = 'r' ORDER BY 1"
+	sw.call("Database.Explain(estimated)", func(ctx context.Context) error {
+		_, err := db.Explain(ctx, stmt, ExplainOptions{})
+		return err
+	})
+	sw.call("Database.Explain(analyzed, every option)", func(ctx context.Context) error {
+		_, err := db.Explain(ctx, stmt, ExplainOptions{Analyze: true, Buffers: true, Verbose: true, Settings: true, WAL: true, Timing: true, Summary: true})
+		return err
+	})
+	sw.call("Database.Explain(generic plan)", func(ctx context.Context) error {
+		_, err := db.Explain(ctx, "SELECT c.relname FROM pg_catalog.pg_class c WHERE c.oid = $1", ExplainOptions{GenericPlan: true})
+		return err
+	})
+	sw.call("Database.Explain(memory, serialize)", func(ctx context.Context) error {
+		_, err := db.Explain(ctx, stmt, ExplainOptions{Analyze: true, Memory: true, Serialize: ExplainSerializeBinary})
+		return err
+	})
+}
+
+// sweepCopy drives COPY's reads (P6.7): the columns a load into app.parent
+// writes (a citext among them, a type pgx does not know), the export of
+// app.part — a partitioned table, which only the SELECT form can copy — in
+// each format, and of a query.
+func sweepCopy(sw *sweep, db *Database) {
+	sw.call("Database.CopyColumns(app.parent)", func(ctx context.Context) error {
+		cols, err := db.CopyColumns(ctx, CopyTarget{Schema: "app", Table: "parent"})
+		if err == nil && len(cols) != 3 {
+			err = fmt.Errorf("%+v: want parent's three columns", cols)
+		}
+		return err
+	})
+	for _, f := range []CopyFormat{CopyText, CopyCSV, CopyBinary} {
+		sw.call("Database.CopyTo(app.part, "+string(f)+")", func(ctx context.Context) error {
+			_, err := db.CopyTo(ctx, io.Discard, CopyTarget{Schema: "app", Table: "part"}, CopyOptions{Format: f})
+			return err
+		})
+	}
+	sw.call("Database.CopyQueryTo(pg_class)", func(ctx context.Context) error {
+		n, err := db.CopyQueryTo(ctx, io.Discard, "SELECT c.relname FROM pg_catalog.pg_class c", CopyOptions{Format: CopyCSV, Header: true})
+		if err == nil && n == 0 {
+			err = errors.New("no rows")
+		}
+		return err
+	})
+}
+
+// sweepMaintenanceChecks drives the pgstattuple and amcheck reads (P6.6) on
+// the fixture's table and index, both extensions installed in schema tools:
+// the three measures, the index check in each form — checkunique refused
+// before amcheck 1.4 — and the heap check with its TOAST. The plain role
+// is refused them all (sweepPrivileged).
+func sweepMaintenanceChecks(sw *sweep, db *Database) {
+	sw.call("Database.TupleStats(app.child)", func(ctx context.Context) error {
+		ts, err := db.TupleStats(ctx, "app", "child")
+		if err == nil && (ts.TableBytes == 0 || ts.LiveTuples == 0) {
+			err = fmt.Errorf("%+v: want the fixture's rows", *ts)
+		}
+		return err
+	})
+	sw.call("Database.ApproxTupleStats(app.child)", func(ctx context.Context) error {
+		_, err := db.ApproxTupleStats(ctx, "app", "child")
+		return err
+	})
+	sw.call("Database.BTreeIndexStats(app.child_parent)", func(ctx context.Context) error {
+		bs, err := db.BTreeIndexStats(ctx, "app", "child_parent")
+		if err == nil && (bs.Version == 0 || bs.IndexBytes == 0) {
+			err = fmt.Errorf("%+v: want a version and the metapage", *bs)
+		}
+		return err
+	})
+	sw.call("Database.CheckIndex(check, parent)", func(ctx context.Context) error {
+		for _, o := range []IndexCheckOptions{{}, {HeapAllIndexed: true}, {Parent: true, HeapAllIndexed: true, RootDescend: true}} {
+			found, err := db.CheckIndex(ctx, "app", "child_parent", o)
+			if err != nil {
+				return err
+			}
+			if len(found) != 0 {
+				return fmt.Errorf("%+v: found %+v in a sound index", o, found)
+			}
+		}
+		return nil
+	})
+	sw.call("Database.CheckIndex(checkunique)", func(ctx context.Context) error {
+		_, err := db.CheckIndex(ctx, "app", "parent_pkey", IndexCheckOptions{Parent: true, CheckUnique: true})
+		return err
+	})
+	sw.call("Database.CheckHeap(app.parent)", func(ctx context.Context) error {
+		found, err := db.CheckHeap(ctx, "app", "parent", HeapCheckOptions{CheckToast: true, Skip: HeapCheckSkipAllVisible})
+		if err == nil && len(found) != 0 {
+			err = fmt.Errorf("found %+v in a sound heap", found)
+		}
+		return err
+	})
+}
+
+// sweepSettings drives the settings reads (P6.8): the whole listing, a
+// filtered one, and a by-name read of a parameter spelt with capitals,
+// typed in another case. FileSettings, a superuser's, is swept reflectively.
+func sweepSettings(sw *sweep) {
+	sw.call("Server.Settings(all)", func(ctx context.Context) error {
+		all, err := sw.srv.Settings(ctx, ObjectFilter{})
+		if err == nil && len(all) < 300 {
+			err = fmt.Errorf("%d settings: want every parameter", len(all))
+		}
+		return err
+	})
+	sw.call("Server.Settings(name contains datestyle)", func(ctx context.Context) error {
+		got, err := sw.srv.Settings(ctx, ObjectFilter{Name: []TextCriterion{{Op: TextContains, Value: "datestyle"}}})
+		if err == nil && (len(got) != 1 || got[0].Name != "DateStyle") {
+			err = fmt.Errorf("%d settings: want DateStyle alone", len(got))
+		}
+		return err
+	})
+	sw.call("Server.SettingByName(TIMEZONE)", func(ctx context.Context) error {
+		st, err := sw.srv.SettingByName(ctx, "TIMEZONE")
+		if err == nil && (st.Name != "TimeZone" || st.Context != ContextUser || st.Type != SettingString) {
+			err = fmt.Errorf("%+v: want TimeZone, a user string", *st)
+		}
 		return err
 	})
 }

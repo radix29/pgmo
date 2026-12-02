@@ -56,6 +56,14 @@ var caseFoldingAllowed = map[string]string{
 	"scripter_relation.go:topLevelKeyword": "finds a SQL keyword (WHERE, ON ONLY) in the code of server-rendered DDL, outside quoted names; SQL grammar, not a name",
 }
 
+// sqlCaseFoldingAllowed names, by file, the SQL that folds case on purpose,
+// each with why the text it folds is not an object name. Every folding in
+// the file's SQL literals is then allowed: keep such a file to the one
+// purpose.
+var sqlCaseFoldingAllowed = map[string]string{
+	"setting.go": "a configuration parameter's name is matched ASCII case-insensitively by the server (guc_name_compare), and pg_settings spells DateStyle, IntervalStyle and TimeZone with capitals; lower() under \"C\" folds ASCII only, as the server does",
+}
+
 // caseFoldingDirs are the directories whose non-test Go files and SQL the
 // guard reads: pgmo's own reads and its exported fake. internal/scram is
 // left out — SASLprep maps a password, never a name.
@@ -93,9 +101,20 @@ func TestNoCaseFoldingOfNames(t *testing.T) {
 			}
 		}
 	}
+	sqlUsed := map[string]bool{}
 	for _, lit := range sqlLiterals(t) {
+		file := filepath.Base(lit.pos.Filename)
 		for _, f := range sqlCaseFoldings(lit.sql) {
-			t.Errorf("%s: SQL %s folds case — compare names with = (names.go)", lit.pos, f)
+			if sqlCaseFoldingAllowed[file] != "" {
+				sqlUsed[file] = true
+				continue
+			}
+			t.Errorf("%s: SQL %s folds case — compare names with = (names.go), or add %q to sqlCaseFoldingAllowed with why it is not a name", lit.pos, f, file)
+		}
+	}
+	for file, why := range sqlCaseFoldingAllowed {
+		if why == "" || !sqlUsed[file] {
+			t.Errorf("sqlCaseFoldingAllowed[%q] has no reason or matches no SQL case folding; remove it", file)
 		}
 	}
 	for site, why := range caseFoldingAllowed {

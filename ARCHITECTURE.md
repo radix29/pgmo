@@ -488,7 +488,10 @@ code `lower(`/`upper(`/`initcap(`/`casefold(`, `ILIKE` and `~*`/`~~*` (and
 their negations), skipping literals, quoted identifiers and comments.
 `caseFoldingAllowed` lists the exceptions by `file:function` with why the
 text is not a name — one so far, `connection_dsn.go:validateParams` (setting
-names are case-insensitive); an entry matching nothing fails.
+names are case-insensitive); an entry matching nothing fails. SQL has its
+own list, `sqlCaseFoldingAllowed`, by file: `setting.go`, which matches a
+parameter's name the server's way (`lower(… COLLATE "C")`, ASCII only —
+§ Settings).
 `TestSQLCaseFoldingScan` and `TestGoCaseFoldingScan` pin both scans.
 `TestMatchName`, `TestFoldIdent` and `FuzzNames`
 (`FoldIdent(QuoteIdent(n)) == n`) pin the helpers; 13 mutations of helpers
@@ -2804,6 +2807,283 @@ file, a plain role refused, a `pg_monitor` member listing and naming the
 current files from 17 only, rotation) — green on pg15 and pg18 scratch
 clusters with the collector on; skipped on the lab clusters, whose collector
 is off (`OPEN-THREADS.md`). `sweepServerLog`.
+
+### EXPLAIN (`explain.go`, `explain_plan.go`)
+
+Landed P6.5. gosmo's `EstimatedPlan`/`ActualPlan` adapted: PostgreSQL has
+no session-wide plan capture (`SET SHOWPLAN_XML`), it has a statement,
+`EXPLAIN`, wrapped around one other.
+
+- **`Database.Explain(ctx, sql, ExplainOptions)`** → `*ExplainResult`
+  (`JSON` as sent, `Plans` parsed, `RolledBack`). Sends
+  `EXPLAIN (FORMAT JSON, ANALYZE …, VERBOSE …, BUFFERS …, SETTINGS …, WAL
+  …, TIMING …, SUMMARY …)` with **every** ungated boolean explicit, true or
+  false, so the server's defaults — which move (18 turns `BUFFERS` on under
+  `ANALYZE`) — do not: the zero value is a plain estimated plan everywhere.
+  The gated options (`GENERIC_PLAN` 16, `MEMORY` and `SERIALIZE` 17) are
+  sent only when set; an older server is refused `ErrUnsupportedVersion`,
+  and combinations the server rejects (`WAL`/`TIMING`/`SERIALIZE` without
+  `ANALYZE`, `GENERIC_PLAN` with it) `ErrInvalidRequest`, before anything
+  is sent.
+- **The simple protocol, unbound.** A generic plan is of text still holding
+  `$1`: a bound value is folded in as a constant (probed: `oid = $1` bound
+  to NULL plans as a one-time-false `Result`). pgx's `Query` interpolates
+  `$N` client-side even in simple-protocol mode and refuses one it has no
+  argument for, so text with a `$N` outside any literal goes on the session
+  itself (`PgConn().Exec`, `sendText` in `statement.go`); other text through
+  `QueryRow(…, QueryExecModeSimpleProtocol)`, which a `pgmotest.Fake`
+  answers. Either way pgx never prepares or caches it.
+- **One statement.** The simple protocol runs every statement in the text,
+  so `oneStatement` lexes it (`pgsql.Spans`) and refuses anything but white
+  space, comments and `;` after the first top-level `;` — else
+  `SELECT 1; COMMIT; DELETE …` would end the transaction meant to undo the
+  DELETE. `sendText` refuses a session with `standard_conforming_strings`
+  off, which the lexing assumes.
+- **Always in a transaction, rolled back.** `sendText` begins one on the
+  database's Querier (a savepoint inside `InTransaction`, so a failing
+  `ANALYZE` leaves the caller's transaction usable) and rolls it back —
+  also for a SELECT, which may call a function that writes — unless
+  `Analyze && KeepEffects`, which commits. A rollback does not undo
+  `nextval` or work done through another session.
+- **Retry.** Without `ANALYZE` it is a read (`retryRead`, so not inside
+  `InTransaction`); with it the statement ran and is never sent again.
+  `sendText` is in the sweep's `readHelpers`. Under `WithScript`,
+  `ANALYZE` is refused (`ErrInvalidRequest`); the estimated plan runs.
+
+**Parsing** (`ParseExplainJSON`, pure Go; also for a plan saved from psql
+or `auto_explain`). The keys are the text format's labels and grow every
+release (18: fractional `Actual Rows`, `Disabled`, `WAL Buffers Full`,
+`Index Searches`; 17: `Serialization`, planning `Memory Used`), so a node
+has typed fields for what every reader needs — type, relationship,
+relation/schema/alias/index, join type, strategy, costs, rows, width,
+actuals (`Analyzed` = `Actual Loops` present; times as `Duration`),
+workers, `PlanBuffers` — and **every** key in document order as
+`Properties` (`PlanProperties`: objects keep their order, numbers stay
+`json.Number` as the server wrote them). A `QueryPlan` holds one statement's
+tree with planning/execution time, query id, settings, triggers and its own
+`Properties`; a rule can make several (or none). Malformed input is
+`ErrInvalidRequest`.
+
+Tests: `explain_test.go` — the exact statement for each option set and
+its transaction end (begin, EXPLAIN, rollback/commit), every refusal
+sending no EXPLAIN, quoted separators accepted, `WithScript`, retry of the
+estimated plan only; five mutations caught (the one-statement check, the
+commit condition, retry of ANALYZE, explicit `BUFFERS false`, the
+`WithScript` refusal). `TestParseExplainCorpus` over
+`testdata/explain/pg{15,16,17,18}_*.json` (45 plans written by psql on the
+lab: joins, aggregates, sub- and init-plans, never-executed nodes, an
+UPDATE firing a trigger, a foreign-key check, a rule making two plans, a
+spilling sort, a parallel Gather, a generic plan, memory and
+serialization), typed fields checked against pg15 and pg18.
+`TestLiveExplain` (estimated; analyzed UPDATE rolled back, then kept;
+inside `InTransaction` a savepoint undoes it and a 22012 leaves the
+transaction usable; two statements refused with nothing run; generic plan
+`Index Cond (id = $1)` on 16+; memory and serialization on 17+; a cancelled
+`pg_sleep`) — green on pg15–pg18. `sweepExplain`.
+
+### Maintenance (`maintenance.go`, `maintenance_check.go`)
+
+Landed P6.6. gosmo's `database_maintenance.go` (CHECKDB, fragmentation,
+`sp_updatestats`) and index management, PostgreSQL's way. `REFRESH
+MATERIALIZED VIEW` is `MaterializedView.Refresh` (P4.13.3); a running
+command's progress is `Server.Progress`/`Database.Progress` (P6.2).
+
+**Writes** — each through `Database.exec` on the database's own session,
+captured by `WithScript`, sent once, never retried, cancelled by `Close`:
+
+- **`Database.Vacuum(ctx, VacuumOptions, ...MaintenanceTarget)`** — no
+  target is the whole database; a target is schema, name and optional
+  columns. `VacuumOptions`: `Full`, `Freeze`, `Analyze`,
+  `DisablePageSkipping`, `SkipLocked`, `IndexCleanup` (AUTO/ON/OFF, "" sends
+  nothing), `ProcessToast`/`Truncate` (`*bool`, nil sends nothing),
+  `Parallel` (`*int`, 0–1024; `PARALLEL 0` is meaningful, so nil is the
+  default). Refused before sending, as the server would (probed on pg15 and
+  pg18): `FULL` with `DISABLE_PAGE_SKIPPING`, with `PARALLEL`, or with
+  `PROCESS_TOAST false`; columns without `ANALYZE`.
+- **`Database.Analyze(ctx, AnalyzeOptions{SkipLocked}, ...MaintenanceTarget)`**.
+- **`Database.Reindex`** (`REINDEX DATABASE name` — the name always
+  written, which 15 requires; 15 includes the system catalogs, 16+ never
+  does, probed by `pg_class_oid_index`'s file), **`ReindexSystem`**,
+  **`ReindexSchema`**; `ReindexOptions{Concurrently, Tablespace}` →
+  `REINDEX (TABLESPACE t) TABLE CONCURRENTLY x`.
+- **`Database.Cluster`** (`CLUSTER`: every relation clustered before).
+- Handle forms on **`Table`** and **`MaterializedView`**: `Vacuum`,
+  `Analyze`, `Reindex` (`REINDEX TABLE`, which takes a materialized view),
+  `ReindexIndex(name)` (the index in the relation's schema, through
+  `relationIndexes` as `DropIndex`), `Cluster(ClusterOptions{Index})` (""
+  reuses the marked index).
+- **Transactions.** Refused under `InTransaction` (`refuseInTx`): `VACUUM`,
+  `REINDEX DATABASE/SYSTEM/SCHEMA`, any `REINDEX CONCURRENTLY`, `CLUSTER`
+  of the database. `ANALYZE`, `REINDEX` of a table or index and `CLUSTER`
+  of a table run inside — except on a partitioned table, which the server
+  refuses (25001) and a name-only handle cannot tell.
+- `VERBOSE` is not offered: its report is INFO notices, which a write
+  does not return (`OPEN-THREADS.md`).
+
+**Reads** (`maintenance_check.go`) — contrib extensions, so each first reads
+where the extension is installed in that database (`installedExtension`,
+`ErrUnsupported` naming `CREATE EXTENSION` when it is not) and calls its
+function schema-qualified there, never through `search_path`. The relation
+goes as its qualified name bound as text, cast `::pg_catalog.text::
+pg_catalog.regclass`, so a missing one is the server's 42P01.
+
+- pgstattuple: **`Database.TupleStats`** (`pgstattuple`, exact),
+  **`ApproxTupleStats`** (`pgstattuple_approx`), **`BTreeIndexStats`**
+  (`pgstatindex`; another access method is 42809). Superuser or
+  `pg_stat_scan_tables`.
+- amcheck: **`Database.CheckIndex(schema, index, IndexCheckOptions{Parent,
+  HeapAllIndexed, RootDescend, CheckUnique})`** → `bt_index_check` or
+  `bt_index_parent_check` with the arguments the options need;
+  **`CheckHeap(schema, rel, HeapCheckOptions{CheckToast, OnErrorStop,
+  Skip})`** → `verify_heapam`. Both return `[]Corruption` (block, offset,
+  attribute — -1 for none, as `Lock.Page` — message, detail): **corruption
+  is a result, not an error**, as gosmo's `CheckDB`. An index's comes as
+  the server's XX001/XX002 error, turned into one row; inside
+  `InTransaction` that error still aborts the transaction. Another access
+  method is 0A000, an error. Superuser or an EXECUTE grant.
+- **Gated on amcheck's installed version** (`extensionAtLeast`): 1.2 for
+  any index check (the three-argument parent form), 1.3 for
+  `verify_heapam`, 1.4 for `checkunique` — `ErrUnsupportedVersion` below.
+  15 and 16 ship 1.3, 17 1.4, 18 1.5. The gates are function *arguments*,
+  so `extensionGates` entries name the function as `"fn()"` and the
+  argument as the column; `catalogHas` reads `proargnames` for those, and
+  `checkExtensionGates` runs them in any database (`TestLiveMaintenance`
+  installs amcheck in its own).
+
+Tests: `script_maintenance_write_test.go` (every statement whole, hostile
+names; eight mutations caught), `TestMaintenanceRefusals`,
+`TestMaintenanceInTransaction`; `maintenance_check_test.go` (statement
+text, argument order per option set and version, missing extension,
+corruption as a row). `TestLiveMaintenance` on pg15–pg18: vacuum fills the
+visibility map and leaves no dead tuple, `VACUUM FULL` rewrites,
+`ANALYZE` fills `pg_stats`, each `REINDEX` form replaces its index's file,
+`CLUSTER` marks and reuses its index, the transaction refusals and what
+runs inside, the measures, the checks of a sound index and heap, and a
+**real corrupt index** — an operator class whose comparison function is
+reversed after the build — found as one row. `sweepMaintenanceChecks`
+(the plain role is refused all five: `sweepPrivileged`).
+
+### COPY (`copy.go`, `copy_value.go`)
+
+Landed P6.7. gosmo's `BulkInsert` (bulk copy) and psql's `\copy`,
+PostgreSQL's way: COPY's FROM STDIN / TO STDOUT sub-protocol, run on the
+session of a transaction of its own (a savepoint inside `InTransaction`) —
+`copySession`, `copyIn`, `copyOut` in `statement.go`, through `Begin` and
+`tx.Conn().PgConn()`, since a `Querier` has no `CopyTo` and its `CopyFrom`
+is pgx's binary one. pgmotest's fake has no pgx session: the COPY itself is
+`ErrUnsupported` there (its column read is faked as any read).
+
+- **`Database.CopyColumns(ctx, CopyTarget{Schema, Table, Columns})`** →
+  `[]CopyColumn{Name, Type, BaseTypeOID, Generated, NotNull}`: the columns
+  a load writes, in row order — the named ones (exact match, a missing one
+  `ErrNotFound`) or every column but the generated. `BaseTypeOID` unwraps
+  domains (a recursive CTE over `pg_type.typbasetype`). A read, swept.
+- **`Database.CopyFrom(ctx, CopyTarget, iter.Seq2[[]any, error])`** —
+  rows from Go, sent as **COPY text, not pgx's binary COPY**: binary needs
+  a pgx codec for every column type, which an enum, a domain over one,
+  citext or any extension type lacks. Each value goes through
+  **`CopyColumn.Text`** (the value converter): string as is, `[]byte` as
+  bytea hex for bytea, floats checked whole for integer columns (pgx would
+  truncate 3.5 to 3) and NaN/±Infinity spelled for float and numeric,
+  pgx's text encoders for the types it knows (arrays, json, uuid, dates
+  and times with BC and zones, intervals, range-checked int2/int4), plain
+  text (ints, bools, RFC 3339, `driver.Valuer`, `fmt.Stringer`) for the rest;
+  NUL bytes and invalid UTF-8 refused. A refusal is **`*CopyValueError{Row,
+  Column, Reason}`** (wraps `ErrInvalidRequest`); the server's own refusal
+  is its `*pgconn.PgError`, whose `Where` names the line and column. The
+  rows are pulled (`iter.Pull2`) by `copyRowReader` on pgconn's goroutine;
+  a mutex and `close` keep the iterator from being called after `CopyFrom`
+  returns (pgconn can return before its reader goroutine's last `Read`).
+- **`Database.CopyFromReader(ctx, CopyTarget, io.Reader, CopyOptions)`** —
+  data already in a COPY format (CSV, text, binary), streamed as is.
+- **`Database.CopyTo(ctx, w, CopyTarget, CopyOptions)`** — `COPY (SELECT
+  cols FROM t) TO STDOUT`: the SELECT form takes views, materialized,
+  foreign and partitioned tables (a parent's rows include its children's).
+  **`CopyQueryTo(ctx, w, query, CopyOptions)`** — one statement
+  (`oneStatement`, shared with EXPLAIN), no `$N`; its transaction commits,
+  so a writing query's effects stay. Never retried: `w` already has part.
+- **`CopyOptions`**: `Format` (text/csv/binary), `Header`, `Delimiter`,
+  `Null` (`*string`: an empty NULL string is meaningful), `Quote`, `Escape`,
+  `ForceQuote`/`ForceQuoteAll` (export), `ForceNotNull`/`ForceNull`/`Freeze`
+  (load), `Encoding`; each sent only when set. Combinations that do not fit
+  the direction or format are refused before sending; the server checks the
+  rest.
+- **Atomic**: a load is one statement, so any failure — a refused value, a
+  source or reader error (returned in place of the server's 57014 answer to
+  the CopyFail it caused), a short row, ctx — stores nothing and returns 0.
+- **`WithScript`**: the loads are `ErrUnsupported` (a data stream is not
+  SQL), `CopyQueryTo` `ErrInvalidRequest` (it runs the query); `CopyTo`
+  runs as any read.
+
+Tests: `copy_internal_test.go` (option lists exact, refusals, the
+statement cut, field escaping, the row reader and its close),
+`copy_test.go` (every converter path and refusal, the methods' refusals
+before sending, the fake's `ErrUnsupported`). `TestLiveCopy` on pg15–pg18:
+an enum, a domain over it, an integer domain, arrays, jsonb, bytea,
+timestamptz, date, numeric and a generated column left out, read back
+exact; each failure stores nothing; a load rolled back with its
+`InTransaction`; CSV with a header; binary out and back in. `sweepCopy`
+(the plain role is refused `CopyTo` on app: `sweepPrivileged`).
+
+### Settings (`setting.go`, `setting_write.go`)
+
+Landed P6.8. gosmo's `Configurations`/`ConfigurationOption.SetValue`/
+`Reconfigure`, PostgreSQL's way: `pg_settings`, `ALTER SYSTEM`,
+`pg_reload_conf()`. No gates: `pg_settings` and `pg_file_settings` have the
+same columns on 15–18, and `has_parameter_privilege` is 15+.
+
+- **`Server.Settings(ctx, ObjectFilter)`** → `[]*Setting`, by name;
+  **`SettingByName`**, **`SettingRef`** (name only; the writes need no
+  more). `Setting` is every `pg_settings` column, typed: `Value` (in
+  `Unit`), `Category`, `Description`, `ExtraDescription`, `Context`
+  (`SettingContext`: internal … user), `Type` (`SettingType`), `Source`,
+  `Min`/`Max`, `EnumValues`, `BootValue`, `ResetValue`, `SourceFile`/
+  `SourceLine`, `PendingRestart`, and `CanAlterSystem`
+  (`has_parameter_privilege(name, 'ALTER SYSTEM')`). `Values()` splits a
+  list-quoted value as `ParameterSetting.Values` does.
+- **Names are matched as the server matches a parameter's**
+  (`guc_name_compare`: ASCII case-insensitive), not exactly — `pg_settings`
+  spells `DateStyle`, `IntervalStyle`, `TimeZone` with capitals, and
+  `SET datestyle` names it. SQL compares `lower(s.name COLLATE "C")`, which
+  folds A–Z only, against the input folded the same way in Go
+  (`foldSettingName`); the filter's column is the same expression, so its
+  `FoldIdent`ed text matches (a criterion quoted to keep capitals matches
+  nothing). The one exception to § Name matching, in
+  `sqlCaseFoldingAllowed`.
+- **Visibility is the server's**: a superuser-only parameter
+  (`data_directory`, the file locations) has no row for a role outside
+  `pg_read_all_settings` — not listed, `ErrNotFound` by name — and such a
+  role reads `SourceFile`/`SourceLine` empty.
+- **`Server.FileSettings(ctx)`** → `[]FileSetting{SourceFile, SourceLine,
+  SeqNo, Name, Value, Applied, Error}` (`pg_file_settings`): the files as a
+  reload would read them *now* — a line `ALTER SYSTEM` just wrote is there
+  before any reload; a restart-only change reads `Applied` false with
+  "setting could not be applied". Superuser only by default.
+- **Writes**: `Setting.AlterSystemSet(ctx, values...)` (`ALTER SYSTEM SET
+  name = 'v'[, …]`, the name through `QuoteIdent`, values literals —
+  `parameterAssignment`, shared with `ALTER DATABASE/ROLE … SET`),
+  `Setting.AlterSystemReset`, `Server.AlterSystemResetAll` — each refused
+  under `InTransaction` (`refuseInTx`) — and
+  `Server.ReloadConfiguration` → `(bool, error)` (`pg_reload_conf()`
+  through `signalBackend`, as `RotateLogFile`). Nothing is mirrored onto
+  a `Setting`: `ALTER SYSTEM` changes the file, not the value in effect.
+- **A cleared restart is not a reset**: the server re-evaluates
+  `pending_restart` only for lines present in the files, so `ALTER SYSTEM
+  RESET` of a postmaster parameter whose reload set the flag leaves it set
+  until the restart. Writing the running value back and reloading clears
+  it; the reset after that keeps it clear (checked on pg15 and pg18).
+
+Tests: `setting_test.go` (every field, the pushed-down filter, the ASCII-
+only fold, `Values`, `FileSettings`), `script_setting_write_test.go` (each
+statement exact; refusals before sending, in a transaction too).
+`TestLiveSettings` on pg15–pg18: the reads against `pg_settings`; a plain
+role (no `data_directory`, `FileSettings` and reload refused, then
+`CanAlterSystem` after `GRANT ALTER SYSTEM ON PARAMETER`); a sighup
+parameter set, reloaded into effect from `postgresql.auto.conf`, reset and
+back; a postmaster one set, pending after the reload, cleared — each
+restored, and skipped if the parameter is in `postgresql.auto.conf`
+already. `sweepSettings`; `Setting` is a swept type; `FileSettings`
+reflective (`sweepPrivileged` for the plain role).
 
 ### Version sweep (`live_versionsweep_test.go`)
 

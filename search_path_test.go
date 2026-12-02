@@ -120,6 +120,8 @@ func TestUnqualifiedNameScan(t *testing.T) {
 		{`SELECT 'pg_class', E'current_setting(' -- FROM pg_class
 		  /* now() /* nested */ ::text */ FROM pg_catalog.pg_class`, nil},
 		{`SELECT 1 FROM pg_catalog.pg_class c WHERE c.relname = $1 LIMIT $2`, nil},
+		{`COPY "a"."t" ("x") FROM STDIN (FORMAT csv)`, nil},
+		{`COPY (SELECT 1) TO STDOUT (FORMAT csv)`, nil},
 	}
 	for _, c := range cases {
 		if got := unqualifiedNames(c.sql); !slices.Equal(got, c.want) {
@@ -211,14 +213,15 @@ var keywordTypes = setOf("bigint", "bit", "boolean", "char", "character", "dec",
 	"smallint", "time", "timestamp", "varchar")
 
 // grammarCalls are the words a "(" may follow that are not a function call:
-// grammar constructs, clause words, and the keyword types (a type modifier).
+// grammar constructs, clause words, the keyword types (a type modifier), and
+// COPY (query) and COPY's STDIN and STDOUT before its option list.
 var grammarCalls = union(keywordTypes, setOf("all", "and", "any", "array", "as", "between", "by",
-	"cast", "check", "coalesce", "default", "distinct", "else", "exists", "extract", "filter",
+	"cast", "check", "coalesce", "copy", "default", "distinct", "else", "exists", "extract", "filter",
 	"from", "greatest", "group", "groups", "having", "ilike", "in", "include", "into", "is",
 	"join", "key", "lateral", "least", "like", "materialized", "normalize", "not", "nullif", "on",
 	"only", "or", "over", "overlay", "position", "range", "references", "returning", "row", "rows",
-	"select", "setof", "some", "substring", "table", "then", "trim", "unique", "using", "values",
-	"varying", "when", "where", "with"))
+	"select", "setof", "some", "stdin", "stdout", "substring", "table", "then", "trim", "unique",
+	"using", "values", "varying", "when", "where", "with"))
 
 // beforeLiteral are the words a literal may follow that do not make it a
 // typed literal (type 'value'), besides the keyword types.
@@ -227,8 +230,9 @@ var beforeLiteral = union(keywordTypes, setOf("all", "and", "any", "as", "betwee
 	"is", "like", "limit", "not", "offset", "on", "or", "returning", "select", "set", "similar",
 	"some", "then", "to", "uescape", "using", "values", "when", "where", "with", "zone"))
 
-// relationWords may follow FROM or JOIN without being a relation.
-var relationWords = setOf("lateral", "only", "rows")
+// relationWords may follow FROM or JOIN without being a relation: COPY …
+// FROM STDIN names the client's data stream.
+var relationWords = setOf("lateral", "only", "rows", "stdin")
 
 // notFromAList are the constructs whose FROM is an argument, not a FROM
 // list: EXTRACT(field FROM t), substring(s FROM n) and the like.

@@ -304,6 +304,18 @@ var extensionGates = []extensionGate{
 	{"pg_stat_statements", "pg_stat_statements", "wal_buffers_full", "1.12", "", ""},
 	{"pg_stat_statements", "pg_stat_statements", "parallel_workers_to_launch", "1.12", "", ""},
 	{"pg_stat_statements", "pg_stat_statements", "parallel_workers_launched", "1.12", "", ""},
+
+	// amcheck gates function arguments, not columns: a relation written
+	// "name()" is a function of the extension and column one of its
+	// argument names (proargnames). 15 and 16 ship 1.3, 17 1.4, 18 1.5;
+	// the versions come from the extension's update scripts
+	// (amcheck--1.1--1.2.sql adds rootdescend, …--1.2--1.3.sql
+	// verify_heapam, …--1.3--1.4.sql checkunique).
+	{"amcheck", "bt_index_check()", "heapallindexed", "1.1", "", "the two-argument form"},
+	{"amcheck", "bt_index_parent_check()", "rootdescend", "1.2", "", "the three-argument form"},
+	{"amcheck", "verify_heapam()", "check_toast", "1.3", "", "the function is 1.3's"},
+	{"amcheck", "bt_index_check()", "checkunique", "1.4", "", ""},
+	{"amcheck", "bt_index_parent_check()", "checkunique", "1.4", "", ""},
 }
 
 // supportedVersions are the releases a gate may name: above the floor (a gate

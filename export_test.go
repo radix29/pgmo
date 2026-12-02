@@ -162,3 +162,7 @@ func (m *UserMapping) SetDatabase(d *Database) { m.db = d }
 
 // SetDatabase replaces the ForeignTable's back-pointer, as above.
 func (t *ForeignTable) SetDatabase(d *Database) { t.db = d }
+
+// SetServer replaces the Setting's back-pointer, so a test can compare the
+// rest of it.
+func (st *Setting) SetServer(s *Server) { st.server = s }

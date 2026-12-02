@@ -187,6 +187,10 @@ that needs it, and is added to `pgmotest` in the same change:
   with its `OnNotice` set at dial time, which a `Fake` cannot be. A
   caller's notice tests drive a pgproto3 backend (as `session_test.go`
   does). Revisit if a pgmo read ever has to surface notices itself.
+- **A generic plan of text holding `$N`** (`Database.Explain` with
+  `GenericPlan`, P6.5) goes on the session's `PgConn`, which a Fake's
+  transaction has none of: refused `ErrUnsupported` there. Every other
+  EXPLAIN is faked like any read.
 - **pgx.Tx extras.** `SendBatch` and `Prepare` fail the test;
   `LargeObjects` returns pgx's zero value, which panics if used.
 
@@ -664,3 +668,67 @@ Seen again 2026-11-21 during P4.1 (2 of 8 runs under `-race`).
   (`readOrderGraph`), not these folded edges.
 - **`REASSIGN OWNED`/`DROP OWNED` take names only** — no `CURRENT_USER`
   keyword, as grantees (§ Privilege writes).
+
+## Maintenance: what P6.6 left
+
+- **`VERBOSE`** (VACUUM, ANALYZE, REINDEX, CLUSTER) is not offered: its
+  report is INFO notices, which a write's `exec` does not return. A caller
+  wanting it runs the statement on a `Session` (`session.go`), which
+  collects notices; a `…Options.Verbose` returning them waits for a pgMS
+  need.
+- **16+ VACUUM options** are not offered: `BUFFER_USAGE_LIMIT`,
+  `PROCESS_MAIN`, `SKIP_DATABASE_STATS`, `ONLY_DATABASE_STATS` (and
+  ANALYZE's `BUFFER_USAGE_LIMIT`). Each needs a `statementGates` entry and an
+  `atLeast` refusal on 15.
+- **amcheck beyond B-trees and heaps**: `gin_index_check` (amcheck 1.5,
+  PostgreSQL 18) is not called; `CheckIndex` is B-tree only (the server
+  refuses another method, 0A000). Nor `verify_heapam`'s
+  `startblock`/`endblock`, nor a whole-database check (`pg_amcheck` is a
+  client program).
+- **pgstattuple's `pgstatginindex`, `pgstathashindex`, `pg_relpages`** are
+  not read.
+- **Heap corruption is fake-tested only**: the live test corrupts an index
+  safely (an operator class reversed after the build), but no SQL-only way
+  corrupts a heap page, so `CheckHeap` returning rows is pinned by the fake.
+
+## Settings: what P6.8 left
+
+- **`pg_settings_get_flags`** (15+: `EXPLAIN`, `NO_SHOW_ALL`,
+  `NO_RESET_ALL`, `NOT_IN_SAMPLE`, `RUNTIME_COMPUTED`) is not read; add it
+  to `Setting` when pgMS wants to mark a parameter that EXPLAIN (SETTINGS)
+  reports or that `postgresql.conf.sample` omits.
+- **The `SET` privilege** (`has_parameter_privilege(name, 'SET')`, `GRANT
+  SET ON PARAMETER`) is not reported: `CanAlterSystem` is. A gate for a
+  session-level `SET` of a superuser-context parameter would want it.
+- **Pending reload is not derived**: nothing says "the file differs from
+  the value in effect" for a sighup parameter; `FileSettings` and
+  `Setting.Value` together tell it, with care for units (the file holds
+  `64MB`, `pg_settings` `65536` kB) — a caller compares at its own risk.
+- **`pg_parameter_acl` grants** are not listed per parameter; they are
+  reachable through the privilege machinery only as a role's.
+- **`AlterSystemResetAll` is not live-tested**: it would empty the lab's
+  `postgresql.auto.conf` (`shared_preload_libraries` lives there). Its
+  statement is pinned offline.
+- **`allow_alter_system`** (17+) is not read into a flag: with it off every
+  `ALTER SYSTEM` fails at the server.
+
+## COPY: what P6.7 left
+
+- **Options newer than 15** are not offered: `DEFAULT` (16), `ON_ERROR`,
+  `LOG_VERBOSITY` and `FORCE_NOT_NULL *`/`FORCE_NULL *` (17), `REJECT_LIMIT`
+  (18). Each needs a `statementGates` entry — whose probe cannot be an
+  `Exec` of `COPY … FROM STDIN`, which would enter copy-in mode — and an
+  `atLeast` refusal before it. `ON_ERROR ignore` is the one a pgMS import
+  would want first.
+- **`HEADER MATCH`** (load: the header must name the columns) is not
+  offered; `Header` sends `true`.
+- **Server-side files and programs** (`COPY … FROM 'file'`, `PROGRAM`) are
+  not offered: they read and write the server's filesystem.
+- **pgmotest cannot fake a COPY**: its tx has no pgx session, so the COPY
+  is `ErrUnsupported` there. A caller's test of an import faking only the
+  column read stops at the COPY.
+- **`CopyFrom` takes no `CopyOptions`**: its data is pgmo's own text, so
+  only `Freeze` would apply; add it when a caller needs it.
+- **An array of a type pgx does not know** (an enum array) takes no Go
+  slice — only its literal text (`"{a,b}"`).
+

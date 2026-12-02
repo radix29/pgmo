@@ -18,6 +18,7 @@ package pgmo
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -29,9 +30,13 @@ import (
 var errRollback = errors.New("rollback")
 
 // catalogHas reports whether pg_catalog has relation, or relation.column when
-// column is not "".
-func catalogHas(t *testing.T, ctx context.Context, pool *pgxpool.Pool, schema, relation, column string) bool {
+// column is not "" — or, for a relation written "fn()", whether function fn
+// has an argument named column.
+func catalogHas(t *testing.T, ctx context.Context, pool queryRower, schema, relation, column string) bool {
 	t.Helper()
+	if fn, ok := strings.CutSuffix(relation, "()"); ok {
+		return functionHasArgument(t, ctx, pool, schema, fn, column)
+	}
 	const q = `
 SELECT EXISTS (
   SELECT FROM pg_catalog.pg_class c
@@ -44,6 +49,29 @@ SELECT EXISTS (
 	var ok bool
 	if err := pool.QueryRow(ctx, q, schema, relation, column).Scan(&ok); err != nil {
 		t.Fatalf("catalog lookup %s.%s.%s: %v", schema, relation, column, err)
+	}
+	return ok
+}
+
+// queryRower is what catalogHas reads through: a pool, or a connection to a
+// scratch database.
+type queryRower interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+// functionHasArgument reports whether a function schema.fn has an overload
+// with an argument named arg — an extension gate written "fn()".
+func functionHasArgument(t *testing.T, ctx context.Context, pool queryRower, schema, fn, arg string) bool {
+	t.Helper()
+	const q = `
+SELECT EXISTS (
+  SELECT FROM pg_catalog.pg_proc p
+  JOIN   pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+  WHERE  n.nspname = $1 AND p.proname = $2 AND $3 = ANY (p.proargnames))`
+	var ok bool
+	if err := pool.QueryRow(ctx, q, schema, fn, arg).Scan(&ok); err != nil {
+		t.Fatalf("catalog lookup %s.%s(%s): %v", schema, fn, arg, err)
 	}
 	return ok
 }
@@ -146,7 +174,16 @@ func pgErrCode(err error) string {
 func TestLiveVersionGatesExtensions(t *testing.T) {
 	pool, ctx, done := liveDB(t)
 	defer done()
+	if checkExtensionGates(t, ctx, pool) == 0 {
+		t.Skip("no gated extension is installed in this database")
+	}
+}
 
+// checkExtensionGates holds every extensionGates entry of an extension
+// installed in the database q reads to its installed version, and returns
+// how many it checked.
+func checkExtensionGates(t *testing.T, ctx context.Context, pool queryRower) int {
+	t.Helper()
 	installed := map[string]struct{ schema, version string }{}
 	rows, err := pool.Query(ctx, `
 SELECT e.extname, n.nspname, e.extversion
@@ -186,7 +223,5 @@ JOIN   pg_catalog.pg_namespace n ON n.oid = e.extnamespace`)
 			}
 		})
 	}
-	if checked == 0 {
-		t.Skip("no gated extension is installed in this database")
-	}
+	return checked
 }

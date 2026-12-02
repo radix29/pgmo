@@ -59,6 +59,8 @@ var sweptTypes = map[string]reflect.Type{
 
 	"StatStatements": reflect.TypeFor[*StatStatements](),
 
+	"Setting": reflect.TypeFor[*Setting](),
+
 	"ForeignDataWrapper": reflect.TypeFor[*ForeignDataWrapper](),
 	"ForeignServer":      reflect.TypeFor[*ForeignServer](),
 	"UserMapping":        reflect.TypeFor[*UserMapping](),
@@ -81,6 +83,15 @@ var sweepSkip = map[string]string{
 	"Role.ResetAllParameters":     "ALTER ROLE … RESET ALL",
 	"Server.RotateLogFile":        "SELECT pg_rotate_logfile()",
 	"Tablespace.Drop":             "DROP TABLESPACE",
+
+	// Settings (setting_write.go, P6.8).
+	"Setting.AlterSystemReset":   "ALTER SYSTEM RESET",
+	"Server.AlterSystemResetAll": "ALTER SYSTEM RESET ALL",
+	"Server.ReloadConfiguration": "SELECT pg_reload_conf()",
+
+	// Maintenance (maintenance.go, P6.6).
+	"Database.Cluster":       "CLUSTER",
+	"Database.ReindexSystem": "REINDEX SYSTEM",
 }
 
 // sweepNotReads names the exported context-first methods reflectSweep cannot
@@ -90,6 +101,14 @@ var sweepSkip = map[string]string{
 var sweepNotReads = map[string]string{
 	"Server.InTransaction": "runs the caller's function in a transaction; sends nothing of its own but BEGIN/COMMIT",
 	"Server.OpenSession":   "dials a session for the caller; sends no statement",
+
+	// COPY loads (copy.go, P6.7): their column read is CopyColumns',
+	// swept on its own.
+	"Database.CopyFrom":       "COPY … FROM STDIN, rows from Go",
+	"Database.CopyFromReader": "COPY … FROM STDIN, data from an io.Reader",
+
+	// ALTER SYSTEM SET (setting_write.go, P6.8).
+	"Setting.AlterSystemSet": "ALTER SYSTEM SET",
 
 	// Signals (activity.go, P6.1).
 	"StatStatements.Reset":    "SELECT pg_stat_statements_reset(…)",
@@ -245,6 +264,22 @@ var sweepNotReads = map[string]string{
 	"View.SetComment":                 "COMMENT ON VIEW",
 	"View.SetOwner":                   "ALTER VIEW … OWNER TO",
 	"View.SetSchema":                  "ALTER VIEW … SET SCHEMA",
+
+	// Maintenance (maintenance.go, P6.6).
+	"Database.Vacuum":               "VACUUM",
+	"Database.Analyze":              "ANALYZE",
+	"Database.Reindex":              "REINDEX DATABASE",
+	"Database.ReindexSchema":        "REINDEX SCHEMA",
+	"Table.Vacuum":                  "VACUUM",
+	"Table.Analyze":                 "ANALYZE",
+	"Table.Reindex":                 "REINDEX TABLE",
+	"Table.ReindexIndex":            "REINDEX INDEX",
+	"Table.Cluster":                 "CLUSTER",
+	"MaterializedView.Vacuum":       "VACUUM",
+	"MaterializedView.Analyze":      "ANALYZE",
+	"MaterializedView.Reindex":      "REINDEX TABLE",
+	"MaterializedView.ReindexIndex": "REINDEX INDEX",
+	"MaterializedView.Cluster":      "CLUSTER",
 }
 
 // sweepReaders maps every function that sends a read — calls one of
@@ -383,6 +418,28 @@ var sweepReaders = map[string]string{
 	"Server.ServerLog": "Server.ServerLog",
 	"Server.LogFiles":  "Server.LogFiles",
 	"LogFile.Read":     "LogFile.Read",
+
+	// EXPLAIN (P6.5).
+	"Database.Explain": "Database.Explain",
+
+	// pgstattuple and amcheck (P6.6): the extension lookup each sends
+	// first, and the five reads.
+	"installedExtension":        "Database.TupleStats",
+	"Database.TupleStats":       "Database.TupleStats",
+	"Database.ApproxTupleStats": "Database.ApproxTupleStats",
+	"Database.BTreeIndexStats":  "Database.BTreeIndexStats",
+	"Database.CheckIndex":       "Database.CheckIndex",
+	"Database.CheckHeap":        "Database.CheckHeap",
+
+	// COPY (P6.7): the columns a load writes, read by CopyColumns and
+	// CopyFrom alike, and the export both CopyTo and CopyQueryTo send.
+	"copyColumns":     "Database.CopyColumns",
+	"Database.export": "Database.CopyTo",
+
+	// Settings (P6.8): the listing, a by-name read and the files.
+	"Server.Settings":      "Server.Settings",
+	"Server.SettingByName": "Server.SettingByName",
+	"Server.FileSettings":  "Server.FileSettings",
 }
 
 // sweepMustCall names every read the live sweep must reach, by hand or
@@ -616,6 +673,32 @@ var sweepMustCall = []string{
 	"Server.ServerLog",
 	"Server.LogFiles",
 	"LogFile.Read",
+
+	// EXPLAIN (P6.5), by hand: the estimated plan, the analyzed one with
+	// every option every release has, and the gated options (GENERIC_PLAN,
+	// MEMORY, SERIALIZE), refused on the releases before them.
+	"Database.Explain",
+
+	// pgstattuple and amcheck (P6.6), by hand on the scratch database's
+	// fixture, which installs both: the three measures, every index check
+	// form (checkunique refused before amcheck 1.4) and the heap check.
+	"Database.TupleStats",
+	"Database.ApproxTupleStats",
+	"Database.BTreeIndexStats",
+	"Database.CheckIndex",
+	"Database.CheckHeap",
+
+	// COPY (P6.7), by hand on the fixture's app.child: its columns, and its
+	// export and a query's in each format.
+	"Database.CopyColumns",
+	"Database.CopyTo",
+	"Database.CopyQueryTo",
+
+	// Settings (P6.8): the listing and a by-name read by hand, the files
+	// reflectively (a superuser's only).
+	"Server.Settings",
+	"Server.SettingByName",
+	"Server.FileSettings",
 }
 
 // sweepPrivileged names the reads the server refuses a role without some
@@ -624,6 +707,16 @@ var sweepMustCall = []string{
 var sweepPrivileged = map[string]string{
 	"Server.LogFiles": "pg_ls_logdir: superuser or pg_monitor",
 	"LogFile.Read":    "pg_read_binary_file: superuser or a grant",
+
+	"Database.TupleStats":       "pgstattuple: superuser or pg_stat_scan_tables",
+	"Database.ApproxTupleStats": "pgstattuple_approx: superuser or pg_stat_scan_tables",
+	"Database.BTreeIndexStats":  "pgstatindex: superuser or pg_stat_scan_tables",
+	"Database.CheckIndex":       "amcheck: superuser or an EXECUTE grant",
+	"Database.CheckHeap":        "verify_heapam: superuser or an EXECUTE grant",
+
+	"Database.CopyTo": "SELECT on the table (and USAGE on its schema)",
+
+	"Server.FileSettings": "pg_file_settings: superuser or a grant",
 }
 
 // sweepMethod is the "<type>.<method>" a sweep label begins with: the label
@@ -637,7 +730,9 @@ func sweepMethod(label string) string {
 
 // readHelpers are the read paths of statement.go and rows.go: every read
 // pgmo sends goes through one (TestRowIterationGoesThroughTheHelpers).
-var readHelpers = []string{"query", "queryRow", "queryRowScan", "scanRows", "readByName"}
+// sendText is EXPLAIN's, which reads a plan even when ANALYZE runs the
+// statement; copyOut is COPY … TO STDOUT's.
+var readHelpers = []string{"query", "queryRow", "queryRowScan", "scanRows", "readByName", "sendText", "copyOut"}
 
 // sweep records what ran and what failed, so the result is one report rather
 // than a stream of failures in call order. With role set, each call runs in
