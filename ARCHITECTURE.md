@@ -157,6 +157,19 @@ one not written into the string fails; `TestTLSReachesPgx` holds each
 fallback `tls.Config`s, `RootCAs`); `TestHostsReachPgx` covers host lists,
 IPv6 literals, socket directories and `Port` across hosts.
 
+Text in and out (`connection_string.go`, added for pgMS's Connect dialog,
+P7.5): `ParseConnectionString` reads keyword/value or URI text into the
+fields (runtime parameters to `Params`, whatever no field holds — a
+connection keyword such as `passfile`, or hosts on different ports — left in
+`ConnString`) without resolving anything; `ConnectionString(mask)` writes
+`ConnString` with the fields over it as one keyword/value string, quoted only
+where libpq needs it, the password as `MaskedPassword` on request. The parser
+is pgx v5.13.0's keyword/value and URI parsers ported (pgx exports neither
+without its env/service/passfile merge). `TestConnectionStringAgreesWithPgx`
+is the oracle: pgx's `ParseConfig` of the input, of the parsed fields and of
+the written text must name the same hosts, ports, database, user, password,
+TLS plan and runtime parameters.
+
 ### Per-database pools
 
 Landed P2.2.3 (`database_pools.go`). PostgreSQL binds a session to one
