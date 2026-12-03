@@ -298,10 +298,15 @@ scripter (P5.1) writes a note for a member, never the member's DDL;
   not read a database it is dropping; if that race shows up, hold the pool
   closed for the statement's length.
 - **No sizes with the listing.** `Database.Size` is one round trip per
-  database; a Details pane over hundreds of databases may want one read of
+  database; pgMS's Databases folder (P8.4c2) fans it out per row, as
+  gossms's does. A pane over hundreds of databases may want one read of
   every size it may see (`CASE WHEN has_database_privilege(oid, 'CONNECT')
   OR pg_has_role('pg_read_all_stats', 'USAGE') THEN pg_database_size(oid)
-  END`). Add it when pgMS's Databases folder needs it (P8).
+  END`). Tables have `Database.TableSizes`.
+- **A partitioned table's size is its own (0)**, in `Table.Size` and
+  `TableSizes` alike: summing its partitions is `pg_partition_tree` per
+  partitioned table, a subquery per row the listing rule forbids. Add a
+  `TableSizeRow` field for it if a caller needs the tree's total.
 - **Not read yet:** `pg_database_collation_actual_version(oid)` (the
   version mismatch `ALTER DATABASE … REFRESH COLLATION VERSION` fixes),
   `age(datfrozenxid)` (wraparound, P6/P14), `datacl` (privileges, P8 — written

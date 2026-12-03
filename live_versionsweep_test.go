@@ -781,6 +781,24 @@ func sweepTables(sw *sweep, db *Database) {
 		}
 		return err
 	})
+	sw.call("Database.TableSizes(app)", func(ctx context.Context) error {
+		rows, err := db.TableSizes(ctx, ObjectFilter{Schema: []TextCriterion{{TextEquals, "app"}}})
+		if err != nil {
+			return err
+		}
+		var names []string
+		for _, r := range rows {
+			names = append(names, r.Name)
+			if r.OID == 0 || r.Schema != "app" || r.Total != r.Data+r.Indexes ||
+				r.Name == "parent" && r.Data <= 0 || r.Name == "part" && r.TableSize != (TableSize{}) {
+				return fmt.Errorf("%+v: want an OID, app, Total the sum, data on app.parent, none on the partitioned app.part", *r)
+			}
+		}
+		if want := []string{"child", "parent", "part", "part_2026", "scratch"}; !slices.Equal(names, want) {
+			return fmt.Errorf("tables %q, want %q", names, want)
+		}
+		return nil
+	})
 }
 
 // sweepViews drives the view and materialized view reads with an assertion
@@ -2061,6 +2079,20 @@ func sweepStatistics(sw *sweep, db *Database) {
 	} {
 		sw.call(label, read)
 	}
+	sw.call("Database.SpaceByKind(scratch)", func(ctx context.Context) error {
+		sp, err := db.SpaceByKind(ctx)
+		if err == nil && (sp.Tables <= 0 || sp.Indexes <= 0 || sp.TOAST <= 0 || sp.Total < sp.Tables+sp.Indexes+sp.TOAST) {
+			err = fmt.Errorf("%+v: want catalog tables, indexes and TOAST, inside Total", sp)
+		}
+		return err
+	})
+	sw.call("Database.TupleCounts(scratch)", func(ctx context.Context) error {
+		c, err := db.TupleCounts(ctx)
+		if err == nil && (c.Live < 0 || c.Dead < 0) {
+			err = fmt.Errorf("%+v: want no negative count", c)
+		}
+		return err
+	})
 	app := ObjectFilter{Schema: []TextCriterion{{Op: TextEquals, Value: "app"}}}
 	sw.call("Database.TableStats(app)", func(ctx context.Context) error {
 		ts, err := db.TableStats(ctx, app)

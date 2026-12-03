@@ -1049,6 +1049,18 @@ it works on a `DatabaseRef`. The server answers a role holding `CONNECT` or
 the privileges of `pg_read_all_stats`, and refuses any other with 42501
 (`IsPermissionDenied`), which `Size` passes through.
 
+**`Database.SpaceByKind(ctx)`** → `DatabaseSpace` splits that size by what
+holds it, in one statement in the database's own pool: `Total`
+(`pg_database_size(current_database())`), then the `main`/`fsm`/`vm`/`init`
+forks summed over `pg_class` by kind — `Tables` (`r`, `m`, the catalogs
+included), `Indexes` (`i`, TOAST indexes included, as `pg_indexes_size`
+counts them), `TOAST` (`t`). The shared catalogs (`relisshared`) are left
+out: every database's `pg_class` lists them but their files are in
+`global/`, outside `pg_database_size` — counted, `Other` went negative on
+the lab clusters. `Other()` is the rest (sequences, the relation map,
+PG_VERSION, orphans), clamped at 0 since the forks are stat'ed after the
+total. pgMS's SPACE BY KIND chart (P8.4c2).
+
 Tests: `database_test.go` (pgmotest: every field from its own column, the
 name bound as `$1` and compared exactly, the filter pushed down, NULL
 settings, `ErrNotFound`, the error wrapped once, `Size`'s three outcomes,
@@ -1591,6 +1603,7 @@ none:
 | `StatisticsObjects` → `[]*StatisticsObject` (`statistics.go`, P5.2) | `pg_statistic_ext` | its own `Schema`/`Name`/`Owner`/`Origin` (`catalogStatisticExt`), `Table`, `Kinds` (`StatisticsKind`), `Columns` by `stxkeys` order, `Expressions` (`pg_get_statisticsobjdef_expressions`), `StatisticsTarget` `COALESCE(stxstattarget, -1)` (`int4` 15–16, nullable `int2` 17+), `Definition` = `pg_get_statisticsobjdef` (its own name always qualified); also `MaterializedView.StatisticsObjects`; one by name: `Database.StatisticsObjectByName(schema, name)`, `StatisticsObjectRef` |
 | `Children` → `[]ChildTable` | `pg_inherits` (`inhparent = oid`) | direct only; `Kind` may be a foreign table; `PartitionBound`, `DetachPending` |
 | `Size` → `TableSize` | `pg_table_size`, `pg_indexes_size`, `pg_total_relation_size` | on demand (stats files); any role may call them; 0 for a partitioned table; a dropped table is `ErrNotFound` |
+| `Database.TableSizes(ctx, f)` → `[]*TableSizeRow` | the same three, over every `r`/`p` relation `f` keeps (`relationFilterColumns`) | `Size` for a whole listing in one round trip (pgMS's Tables folder Details, P8.4c2); a table dropped mid-read is 0 |
 
 **Rendered text follows the session's `search_path`.** `pg_get_expr`,
 `pg_get_constraintdef`, `pg_get_triggerdef` and the expressions inside
@@ -2647,6 +2660,9 @@ a poller reads outside `InTransaction`.
   (`pg_stat_all_tables` joined to `pg_statio_all_tables`), `IndexStats`
   (`pg_stat_all_indexes` + `pg_statio_all_indexes`; the filter's name is
   the index's), `SequenceStats` (`pg_statio_all_sequences`).
+  `TupleCounts` sums `n_live_tup`/`n_dead_tup` over the database's tables
+  (TOAST tables left out: their tuples are chunks, not rows) in one
+  aggregate — pgMS's ROWS chart (P8.4c2).
 - **`Server.Progress` / `Database.Progress`** read the six
   `pg_stat_progress_*` views — six statements, not one snapshot — into
   `Progress{Vacuum, Analyze, CreateIndex, Cluster, Copy, BaseBackup}`.

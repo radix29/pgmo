@@ -39,13 +39,14 @@ Module `github.com/radix29/pgmo`, MIT.
   (`IsSystem`, `Extension`) and `IsSystemSchema` in `system_objects.go`;
   the version sweep `TestLiveVersionSweep` in `live_versionsweep_test.go`
   and its guards in `versionsweep_reflect_test.go`; P4 started: the database
-  reads `Databases`, `DatabaseByName`, `DatabaseRef`, `Database.Size` in
+  reads `Databases`, `DatabaseByName`, `DatabaseRef`, `Database.Size`,
+  `Database.SpaceByKind` in
   `database.go`; the role reads `Roles`, `RoleByName`, `RoleRef` in
   `role.go`; the schema reads `Schemas`, `SchemaByName`, `SchemaRef` in
   `schema.go`, ACLs and `Database.DefaultPrivileges` in `privileges.go`;
   the table reads `Tables`, `TableByName`, `TableRef` and a table's parts —
   `Columns`, `Constraints`, `Indexes`, `Triggers`, `Policies`, `Children`,
-  `Size` — in `table.go`, `table_column.go`, `table_constraint.go`,
+  `Size` — and `Database.TableSizes` in `table.go`, `table_column.go`, `table_constraint.go`,
   `index.go`, `trigger.go`, `policy.go`; the view reads `Views`,
   `ViewByName`, `ViewRef`, `MaterializedViews`, `MaterializedViewByName`,
   `MaterializedViewRef` and their `Columns`, `Indexes`, `Size` in
@@ -122,7 +123,7 @@ Module `github.com/radix29/pgmo`, MIT.
   `BlockingTree`, `CancelBackend`, `TerminateBackend` in `activity.go`;
   P6.2's cumulative statistics — `DatabaseStats`, `IOStats`,
   `BgWriterStats`, `CheckpointerStats`, `WALStats`, `ArchiverStats` in
-  `cumulative_stats.go`, `Database.TableStats`/`IndexStats`/`SequenceStats`
+  `cumulative_stats.go`, `Database.TableStats`/`IndexStats`/`SequenceStats`/`TupleCounts`
   in `relation_stats.go`, `Server.Progress`/`Database.Progress` in
   `progress.go`; P6.3's `Database.StatStatements`/`StatStatementsRef`,
   `StatStatements.Available`/`Top`/`Reset` in `stat_statements.go`; P6.4's

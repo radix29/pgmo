@@ -470,3 +470,42 @@ func (t *Table) Size(ctx context.Context) (TableSize, error) {
 	return foundRow(s, err, notFoundf("pgmo: table %s not found in database %q", t.QualifiedName(), t.db.Name),
 		"read size of table "+t.QualifiedName())
 }
+
+// TableSizeRow is one table's size, as Database.TableSizes lists it.
+type TableSizeRow struct {
+	OID          OID
+	Schema, Name string
+	TableSize
+}
+
+// tableSizesSelect is TableSizes' read of every table's sizes, ready for a
+// filter's " AND …" terms. A table dropped mid-read sizes as NULL, read
+// as 0.
+const tableSizesSelect = `SELECT c.oid, n.nspname::pg_catalog.text, c.relname::pg_catalog.text,
+	COALESCE(pg_catalog.pg_table_size(c.oid), 0), COALESCE(pg_catalog.pg_indexes_size(c.oid), 0),
+	COALESCE(pg_catalog.pg_total_relation_size(c.oid), 0)
+FROM pg_catalog.pg_class c
+JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+WHERE c.relkind IN ('r', 'p')`
+
+// TableSizes reads the size on disk of every table f keeps — Tables'
+// relations, partitions included — in schema and name order: Size for a
+// whole listing in one round trip rather than one per table. As Size, a
+// partitioned table's own size is 0, and the server stats each file on
+// every call. Any role may read it; f compares as Tables' does.
+func (d *Database) TableSizes(ctx context.Context, f ObjectFilter) ([]*TableSizeRow, error) {
+	where, args, err := f.clause(relationFilterColumns, nil)
+	if err != nil {
+		return nil, err
+	}
+	q, err := d.server.onDatabase(ctx, d.Name)
+	if err != nil {
+		return nil, err
+	}
+	return scanRows(ctx, q, fmt.Sprintf("read table sizes of database %q", d.Name), func(scan func(...any) error) (*TableSizeRow, error) {
+		var r TableSizeRow
+		err := scan(&r.OID, &r.Schema, &r.Name, &r.Data, &r.Indexes, &r.Total)
+		return &r, err
+	}, tableSizesSelect+where+`
+ORDER BY n.nspname, c.relname`, args...)
+}

@@ -259,3 +259,65 @@ func (d *Database) Size(ctx context.Context) (int64, error) {
 	err := queryRowScan(ctx, d.server.on(ctx), databaseSizeQuery, []any{d.Name}, &n)
 	return foundRow(n, err, notFoundf("pgmo: database %q not found", d.Name), fmt.Sprintf("read database %q size", d.Name))
 }
+
+// DatabaseSpace is a database's size on disk by what holds it, in bytes,
+// as Database.SpaceByKind reads it.
+type DatabaseSpace struct {
+	// Total is the whole database, pg_database_size: every file of its
+	// directory in each tablespace.
+	Total int64
+
+	// Tables are the tables' and materialized views' own files — main data,
+	// free space map, visibility map, an unlogged one's init fork — the
+	// system catalogs' included; TOAST is the TOAST tables' alone.
+	Tables, TOAST int64
+
+	// Indexes is every index's files, the TOAST tables' included (as
+	// TableSize.Indexes counts them).
+	Indexes int64
+}
+
+// Other is what Total holds beyond the tables, indexes and TOAST tables:
+// sequences, the files no relation owns (the relation map, the relcache
+// init file, PG_VERSION) and any orphaned file. Never negative: the parts
+// are read one file at a time after Total, and a relation growing between
+// the two reads would otherwise show as less than nothing.
+func (s DatabaseSpace) Other() int64 {
+	return max(0, s.Total-s.Tables-s.Indexes-s.TOAST)
+}
+
+// databaseSpaceQuery is DatabaseSpace's read in the database itself: its
+// size, then each kind's files summed. The shared catalogs (pg_database,
+// pg_authid…) are left out — every database's pg_class lists them, but
+// their files are in the global tablespace, outside pg_database_size. A
+// relation dropped mid-read sizes as NULL, which counts nothing.
+const databaseSpaceQuery = `SELECT pg_catalog.pg_database_size(pg_catalog.current_database()),
+	COALESCE(pg_catalog.sum(s.bytes) FILTER (WHERE c.relkind IN ('r', 'm')), 0)::pg_catalog.int8,
+	COALESCE(pg_catalog.sum(s.bytes) FILTER (WHERE c.relkind = 'i'), 0)::pg_catalog.int8,
+	COALESCE(pg_catalog.sum(s.bytes) FILTER (WHERE c.relkind = 't'), 0)::pg_catalog.int8
+FROM pg_catalog.pg_class c
+CROSS JOIN LATERAL (SELECT COALESCE(pg_catalog.pg_relation_size(c.oid, 'main'), 0)
+	+ COALESCE(pg_catalog.pg_relation_size(c.oid, 'fsm'), 0)
+	+ COALESCE(pg_catalog.pg_relation_size(c.oid, 'vm'), 0)
+	+ COALESCE(pg_catalog.pg_relation_size(c.oid, 'init'), 0) AS bytes) s
+WHERE c.relkind IN ('r', 'm', 'i', 't') AND NOT c.relisshared`
+
+// SpaceByKind reads the database's size on disk split by what holds it, in
+// one round trip through the database's own pool. Like Size, the server
+// stats every file on each call, so it is read on demand.
+//
+// pg_database_size answers a role holding CONNECT on the database (which
+// reading it through its pool needs anyway) or the privileges of
+// pg_read_all_stats, and refuses any other with 42501 (IsPermissionDenied);
+// the relation sizes any role may read.
+func (d *Database) SpaceByKind(ctx context.Context) (DatabaseSpace, error) {
+	var s DatabaseSpace
+	q, err := d.server.onDatabase(ctx, d.Name)
+	if err != nil {
+		return s, err
+	}
+	if err := queryRowScan(ctx, q, databaseSpaceQuery, nil, &s.Total, &s.Tables, &s.Indexes, &s.TOAST); err != nil {
+		return DatabaseSpace{}, wrapRead(fmt.Sprintf("read space of database %q", d.Name), err)
+	}
+	return s, nil
+}

@@ -278,3 +278,36 @@ func (d *Database) SequenceStats(ctx context.Context, f ObjectFilter) ([]*Sequen
 	}, sequenceStatsQuery+where+`
 ORDER BY n.nspname, c.relname`, args...)
 }
+
+// TupleCounts are a database's estimated live and dead rows, summed over
+// its tables, as Database.TupleCounts reads them.
+type TupleCounts struct {
+	// Live and Dead are pg_stat_all_tables' n_live_tup and n_dead_tup
+	// summed: estimates, as TableStats' LiveTuples and DeadTuples.
+	Live, Dead int64
+}
+
+// tupleCountsQuery sums the gauges over the database's tables, materialized
+// views and system catalogs. TOAST tables are left out: their tuples are
+// chunks of other rows' values, not rows.
+const tupleCountsQuery = `SELECT COALESCE(pg_catalog.sum(s.n_live_tup), 0)::pg_catalog.int8, COALESCE(pg_catalog.sum(s.n_dead_tup), 0)::pg_catalog.int8
+FROM pg_catalog.pg_stat_all_tables s
+JOIN pg_catalog.pg_class c ON c.oid = s.relid
+WHERE c.relkind <> 't'`
+
+// TupleCounts reads the database's live and dead row estimates, summed
+// over its tables in one round trip through its own pool: how much of
+// what its tables hold VACUUM has yet to reclaim. Any role may read it.
+// The counts arrive up to a second late, and are frozen inside a
+// transaction, as TableStats' are.
+func (d *Database) TupleCounts(ctx context.Context) (TupleCounts, error) {
+	var c TupleCounts
+	q, err := d.server.onDatabase(ctx, d.Name)
+	if err != nil {
+		return c, err
+	}
+	if err := queryRowScan(ctx, q, tupleCountsQuery, nil, &c.Live, &c.Dead); err != nil {
+		return TupleCounts{}, wrapRead(fmt.Sprintf("read tuple counts of database %q", d.Name), err)
+	}
+	return c, nil
+}

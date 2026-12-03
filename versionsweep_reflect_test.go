@@ -297,6 +297,7 @@ var sweepReaders = map[string]string{
 	"Server.Databases":                "Server.Databases",
 	"Server.DatabaseByName":           "Server.DatabaseByName",
 	"Database.Size":                   "Database.Size",
+	"Database.SpaceByKind":            "Database.SpaceByKind",
 	"Server.Roles":                    "Server.Roles",
 	"Server.RoleByName":               "Server.RoleByName",
 	"Database.Schemas":                "Database.Schemas",
@@ -316,6 +317,7 @@ var sweepReaders = map[string]string{
 	"Database.StatisticsObjectByName": "Database.StatisticsObjectByName",
 	"Table.Children":                  "Table.Children",
 	"Table.Size":                      "Table.Size",
+	"Database.TableSizes":             "Database.TableSizes",
 
 	"Database.Views":                  "Database.Views",
 	"Database.ViewByName":             "Database.ViewByName",
@@ -406,6 +408,7 @@ var sweepReaders = map[string]string{
 	"Server.WALStats":          "Server.WALStats",
 	"Server.ArchiverStats":     "Server.ArchiverStats",
 	"Database.TableStats":      "Database.TableStats",
+	"Database.TupleCounts":     "Database.TupleCounts",
 	"Database.IndexStats":      "Database.IndexStats",
 	"Database.SequenceStats":   "Database.SequenceStats",
 	"readProgress":             "Server.Progress",
@@ -467,6 +470,7 @@ var sweepMustCall = []string{
 	"Server.Databases",
 	"Server.DatabaseByName",
 	"Database.Size",
+	"Database.SpaceByKind",
 
 	// The role family (P4.2): the listing (reflective, and by hand with a
 	// filter) and the by-name read.
@@ -494,6 +498,7 @@ var sweepMustCall = []string{
 	"Database.PolicyByName",
 	"Table.Children",
 	"Table.Size",
+	"Database.TableSizes",
 
 	// Rules and extended statistics objects (P5.2): a table's and a
 	// view's rules, a table's and a materialized view's statistics objects
@@ -657,6 +662,7 @@ var sweepMustCall = []string{
 	"Server.WALStats",
 	"Server.ArchiverStats",
 	"Database.TableStats",
+	"Database.TupleCounts",
 	"Database.IndexStats",
 	"Database.SequenceStats",
 	"Server.Progress",
