@@ -9,6 +9,8 @@ import (
 	"math"
 	"testing"
 	"time"
+
+	"github.com/radix29/pgmo/pgsql"
 )
 
 // TestLiveScriptLiteralsMatchBinding holds every literal scriptLiteral
@@ -150,5 +152,53 @@ func TestLiveScriptRunsAsCaptured(t *testing.T) {
 	}
 	if got := fmt.Sprint(c.Len()); got != "4" {
 		t.Errorf("captured %s entries, want 4", got)
+	}
+}
+
+// TestLiveStatementObserver holds WithStatementObserver to what the server
+// did: a committed transaction's statements are reported after COMMIT, a
+// failed statement inside one reports nothing for the whole transaction
+// (the server rolls it back), and a write outside one is reported once it
+// ran.
+func TestLiveStatementObserver(t *testing.T) {
+	admin, ctx, done := liveDB(t)
+	t.Cleanup(done)
+	name := fmt.Sprintf("pgmo_live_observer_%d", time.Now().UnixNano())
+	q := pgsql.QuoteIdent(name)
+	t.Cleanup(func() {
+		if _, err := admin.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+q); err != nil {
+			t.Errorf("drop schema: %v", err)
+		}
+	})
+	s, err := Connect(ctx, ConnectionOptions{ConnString: *liveConnString, ApplicationName: "pgmo - live observer"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+
+	var got []string
+	octx := WithStatementObserver(ctx, func(e ScriptEntry) { got = append(got, e.SQL) })
+	err = s.InTransaction(octx, func(ctx context.Context) error {
+		if _, err := s.exec(ctx, "CREATE SCHEMA "+q); err != nil {
+			return err
+		}
+		_, err := s.exec(ctx, "CREATE SCHEMA "+q) // 42P06
+		return err
+	})
+	if err == nil || len(got) != 0 {
+		t.Fatalf("failed transaction: err %v, observed %q; want an error and nothing", err, got)
+	}
+	if err := s.InTransaction(octx, func(ctx context.Context) error {
+		_, err := s.exec(ctx, "CREATE SCHEMA "+q)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.exec(octx, "COMMENT ON SCHEMA "+q+" IS 'x'"); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"CREATE SCHEMA " + q, "COMMENT ON SCHEMA " + q + " IS 'x'"}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("observed %q, want %q", got, want)
 	}
 }

@@ -791,6 +791,16 @@ tells a caller so. Reads are unaffected and go to the server.
   `serverTx` with a nil `tx`, so nesting, another database and `refuseInTx`
   refuse as for real, while `on`/`onDatabase` send `fn`'s reads to the
   Server's own Querier.
+- **`WithStatementObserver(ctx, fn)`** (added for pgMS's P8.5 apply
+  pipeline, after gosmo's) is the executing twin: `fn` hears of every
+  statement the chokepoints (`exec`, `execIn`, `execSecret`, the signal
+  functions) ran successfully, as `WithScript` would have captured it —
+  args bound, a password as `PasswordPlaceholder` even under
+  `WithScriptSecrets`. Inside `InTransaction` the reports are held on the
+  `serverTx` and fired in order after `COMMIT` succeeds; a rollback reports
+  none. Never under `WithScript`; observers stack, the outer first. A COPY's
+  data, and the Scripter's own `SET`s, are not reported. A pgMS dialog uses
+  it to tell which pages reached the server before one failed.
 - `setIfApplied`/`setPtrIfApplied` (a write mirroring its change onto its
   receiver) and `createdObject` (a create returning its Ref under
   `Scripting`, or on a read-back hidden from the role) as gosmo.
@@ -1030,6 +1040,7 @@ take no connections (template0, `ALLOW_CONNECTIONS false`, an invalid one).
 | `ConnectionLimit` | `datconnlimit` as stored: -1 none, -2 invalid (`IsInvalid()`) |
 | `Tablespace` | `pg_tablespace.spcname` of `dattablespace` |
 | `Settings` | `pg_db_role_setting.setconfig` with `setrole = 0` (`ALTER DATABASE … SET`), split at the first `=` into `ParameterSetting{Name, Value}`; nil for none |
+| `Privileges`, `PrivilegesDefault` | `aclexplode(COALESCE(datacl, acldefault('d', datdba)))` (`aclLateral`), `datacl IS NULL`; added for pgMS's Database Properties (P8.5b) |
 | `Comment` | `shobj_description(oid, 'pg_database')` |
 
 Not gosmo's: no state, recovery model, compatibility level, read-only flag
@@ -1933,6 +1944,12 @@ pg15 and pg18):
   `ExtensionMember: true` keeps none (the filter column is `false`).
 - **Members**: `Extension.Members(ctx)` → `[]ExtensionMember`, keyed by the
   OID (a Ref → `ErrHandleNotLoaded`), by type then identity.
+- **Update targets**: `Extension.UpdateTargets(ctx)` → the versions
+  `pg_extension_update_paths` reaches from the installed one (`path IS NOT
+  NULL`), in `compareExtensionVersions` order; called through
+  `pg_available_extensions` (LATERAL) so a control file gone reads none, not
+  the function's 0A000 (pg15, pg18). A Ref → `ErrHandleNotLoaded`. Added for
+  pgMS's Extension Properties (P8.5b).
 - **Available**: `Database.AvailableExtensions(ctx, ObjectFilter)` (Name
   only) and `AvailableExtensionByName(ctx, name)`, one row per version of
   the two views joined, grouped in Go. They read the server's extension

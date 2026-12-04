@@ -1079,6 +1079,20 @@ func sweepExtensions(sw *sweep, db *Database) {
 		}
 		return nil
 	})
+	sw.call("Extension.UpdateTargets(citext)", func(ctx context.Context) error {
+		e, err := db.ExtensionByName(ctx, "citext")
+		if err != nil {
+			return err
+		}
+		ts, err := e.UpdateTargets(ctx)
+		if err != nil {
+			return err
+		}
+		if slices.Contains(ts, e.Version) || !slices.IsSortedFunc(ts, compareExtensionVersions) {
+			return fmt.Errorf("targets %q from %s: want neither the installed version nor out of order", ts, e.Version)
+		}
+		return nil
+	})
 	sw.call("Extension.Members(citext)", func(ctx context.Context) error {
 		e, err := db.ExtensionByName(ctx, "citext")
 		if err != nil {

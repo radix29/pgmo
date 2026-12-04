@@ -28,8 +28,8 @@ Module `github.com/radix29/pgmo`, MIT.
   `Server.OpenSession`, in `session.go`; cancel requests,
   `UseCancelRequests`, in `cancel.go`; `InTransaction` and the context
   routing `on`/`onDatabase`/`refuseInTx` in `transaction.go`;
-  `WithScript`/`Scripting`, the write chokepoints `exec`/`execIn` and
-  `bindScriptArgs` in `script.go`; `execSecret`, `WithScriptSecrets`,
+  `WithScript`/`Scripting`, the write chokepoints `exec`/`execIn`,
+  `WithStatementObserver` and `bindScriptArgs` in `script.go`; `execSecret`, `WithScriptSecrets`,
   `PasswordPlaceholder` and client-side SCRAM verifiers in `secret.go` over
   `internal/scram`; `Server.Capabilities` and `Server.DatabasePrivileges`
   in `capabilities.go`; `OID`, `RoutineIdentity` and `routineByName` in
@@ -62,7 +62,7 @@ Module `github.com/radix29/pgmo`, MIT.
   `trigger.go` and the event trigger reads `EventTriggers`,
   `EventTriggerByName`, `EventTriggerRef` in `event_trigger.go`; the
   extension reads `Extensions`, `ExtensionByName`, `ExtensionRef`,
-  `Extension.Members`, `AvailableExtensions`, `AvailableExtensionByName`
+  `Extension.Members`, `Extension.UpdateTargets`, `AvailableExtensions`, `AvailableExtensionByName`
   in `extension.go`; P4.11's reads — `Tablespaces`, `TablespaceByName`,
   `TablespaceRef`, `Tablespace.Size` in `tablespace.go`; `Collations`,
   `CollationByName`, `CollationRef` in `collation.go`; the text search

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -30,6 +31,37 @@ type serverTx struct {
 	server   *Server
 	tx       pgx.Tx
 	database string
+
+	// held are the statement observer reports of statements run on tx,
+	// fired in order once it commits (WithStatementObserver). Guarded by mu:
+	// fn's statements run one at a time, but nothing stops a caller's
+	// observer context from being shared.
+	mu   sync.Mutex
+	held []heldReport
+}
+
+// heldReport is one observer report waiting for its transaction's COMMIT.
+type heldReport struct {
+	fn func(ScriptEntry)
+	e  ScriptEntry
+}
+
+// hold keeps e for fn until the transaction commits.
+func (t *serverTx) hold(fn func(ScriptEntry), e ScriptEntry) {
+	t.mu.Lock()
+	t.held = append(t.held, heldReport{fn: fn, e: e})
+	t.mu.Unlock()
+}
+
+// release fires every held report, in order: the transaction committed.
+func (t *serverTx) release() {
+	t.mu.Lock()
+	held := t.held
+	t.held = nil
+	t.mu.Unlock()
+	for _, h := range held {
+		h.fn(h.e)
+	}
 }
 
 // txFrom is ctx's transaction on s, or nil: none, or one on another Server,
@@ -134,7 +166,8 @@ func (s *Server) InTransaction(ctx context.Context, fn func(ctx context.Context)
 			cancel()
 		}
 	}()
-	if err := fn(context.WithValue(bctx, txCtxKey{}, &serverTx{server: s, tx: tx, database: s.database})); err != nil {
+	st := &serverTx{server: s, tx: tx, database: s.database}
+	if err := fn(context.WithValue(bctx, txCtxKey{}, st)); err != nil {
 		return err
 	}
 	// pgx would not send a COMMIT on an ended context and would close the
@@ -150,6 +183,7 @@ func (s *Server) InTransaction(ctx context.Context, fn func(ctx context.Context)
 	case err != nil:
 		return fmt.Errorf("pgmo: commit transaction: %w", cancelCause(bctx, err))
 	}
+	st.release()
 	return nil
 }
 

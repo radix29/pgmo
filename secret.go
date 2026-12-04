@@ -72,7 +72,11 @@ func (s *Server) execSecret(ctx context.Context, stmt, shown string) (pgconn.Com
 	if done, err := s.capture(ctx, s.database, captured, nil); done || err != nil {
 		return pgconn.CommandTag{}, err
 	}
-	return s.execOn(ctx, s.on(ctx), stmt, nil)
+	tag, err := s.execOn(ctx, s.on(ctx), stmt, nil)
+	if err == nil {
+		s.observe(ctx, s.database, shown, nil)
+	}
+	return tag, err
 }
 
 // ------------------------------------------------------------

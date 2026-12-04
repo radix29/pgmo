@@ -143,6 +143,16 @@ type Database struct {
 	// ROLE … IN DATABASE … SET) are the role's (P4.2).
 	Settings []ParameterSetting
 
+	// Privileges are the database's ACL (CREATE, CONNECT, TEMPORARY), per
+	// grantee, in stored order. One never set reads as the hard-wired
+	// default: CONNECT and TEMPORARY to PUBLIC, every privilege to the owner
+	// (PrivilegesDefault). What the connected role itself may do is
+	// Server.DatabasePrivileges.
+	Privileges []PrivilegeGrant
+
+	// PrivilegesDefault reports that the ACL was never set (datacl NULL).
+	PrivilegesDefault bool
+
 	// Comment is COMMENT ON DATABASE's text, empty for none.
 	Comment string
 }
@@ -166,6 +176,7 @@ func (d *Database) IsInvalid() bool { return d.ConnectionLimit == connLimitInval
 // daticurules is 16+. Both are nullable, as are datcollversion and the
 // comment, and read as the empty string for none. Settings come from one correlated
 // subquery — pg_db_role_setting holds at most one row per (database, role).
+// The ACL is aclLateral's, a NULL datacl read as acldefault's.
 func databaseSelect(num int) string {
 	return `SELECT d.oid, d.datname::pg_catalog.text,
 	pg_catalog.pg_get_userbyid(d.datdba)::pg_catalog.text,
@@ -176,9 +187,12 @@ func databaseSelect(num int) string {
 	COALESCE(d.datcollversion, ''),
 	d.datistemplate, d.datallowconn, d.datconnlimit, t.spcname::pg_catalog.text,
 	(SELECT s.setconfig FROM pg_catalog.pg_db_role_setting s WHERE s.setdatabase = d.oid AND s.setrole = 0),
+	d.datacl IS NULL,
+	` + aclColumns("p") + `,
 	COALESCE(pg_catalog.shobj_description(d.oid, 'pg_database'), '')
 FROM pg_catalog.pg_database d
 JOIN pg_catalog.pg_tablespace t ON t.oid = d.dattablespace
+` + aclLateral("COALESCE(d.datacl, pg_catalog.acldefault('d', d.datdba))", "p") + `
 WHERE true`
 }
 
@@ -193,15 +207,21 @@ func scanDatabase(s *Server, scan func(...any) error) (*Database, error) {
 	d := &Database{server: s}
 	var provider string
 	var config []string
-	if err := scan(&d.OID, &d.Name, &d.Owner, &d.Encoding,
+	var acl privilegeArrays
+	dest := []any{&d.OID, &d.Name, &d.Owner, &d.Encoding,
 		&provider, &d.Collate, &d.CType, &d.Locale, &d.ICURules, &d.CollationVersion,
 		&d.IsTemplate, &d.AllowConnections, &d.ConnectionLimit, &d.Tablespace,
-		&config, &d.Comment); err != nil {
+		&config, &d.PrivilegesDefault}
+	dest = append(dest, acl.dest()...)
+	dest = append(dest, &d.Comment)
+	if err := scan(dest...); err != nil {
 		return nil, err
 	}
 	d.LocaleProvider = LocaleProvider(provider)
 	d.Settings = parseSettings(config)
-	return d, nil
+	var err error
+	d.Privileges, err = acl.all()
+	return d, err
 }
 
 // Databases lists the cluster's databases, by name, narrowed by f (its Name

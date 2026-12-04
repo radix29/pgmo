@@ -224,7 +224,11 @@ func (s *Server) exec(ctx context.Context, stmt string, args ...any) (pgconn.Com
 	if captured, err := s.capture(ctx, s.database, stmt, args); captured || err != nil {
 		return pgconn.CommandTag{}, err
 	}
-	return s.execOn(ctx, s.on(ctx), stmt, args)
+	tag, err := s.execOn(ctx, s.on(ctx), stmt, args)
+	if err == nil {
+		s.observe(ctx, s.database, stmt, args)
+	}
+	return tag, err
 }
 
 // execIn is exec for a write in database name, through s.onDatabase(ctx,
@@ -238,7 +242,11 @@ func (s *Server) execIn(ctx context.Context, name, stmt string, args ...any) (pg
 	if captured, err := s.capture(ctx, name, stmt, args); captured || err != nil {
 		return pgconn.CommandTag{}, err
 	}
-	return s.execOn(ctx, q, stmt, args)
+	tag, err := s.execOn(ctx, q, stmt, args)
+	if err == nil {
+		s.observe(ctx, name, stmt, args)
+	}
+	return tag, err
 }
 
 // execOn runs stmt once on q, bounded by the Server's lifetime, so Close
@@ -266,6 +274,75 @@ func (s *Server) capture(ctx context.Context, database, stmt string, args []any)
 	}
 	c.append(ScriptEntry{Database: database, SQL: bound})
 	return true, nil
+}
+
+// ============================================================
+// Statement observers: writes reported as they reach the server
+// ============================================================
+
+// observerCtxKey carries the func(ScriptEntry) WithStatementObserver
+// installs.
+type observerCtxKey struct{}
+
+// WithStatementObserver returns a derived context under which fn is called
+// once for every statement a pgmo write method invoked with it executed
+// successfully, after the server accepted it. It is the executing twin of
+// WithScript, hooked at the same chokepoints: a caller running several
+// writes in a row learns which of them reached the server before one
+// failed, which the error alone cannot say.
+//
+// fn never fires under WithScript, where nothing is executed, nor for a
+// statement that failed. Inside InTransaction it fires for each statement
+// once COMMIT succeeds, in order, and for none on a rollback: it only ever
+// reports what is in force. BEGIN and COMMIT themselves are not reported. A
+// COPY's data (Database.CopyFrom, CopyIn) is not a statement a write method
+// sends through the chokepoints and is not reported either.
+//
+// fn is called on the goroutine that issued the write, so a caller writing
+// from several at once synchronises fn itself. An observer already on ctx
+// keeps firing, before fn.
+//
+// The entry is the statement as WithScript would have captured it: bound
+// parameters substituted as literals (the unbound text if they cannot be),
+// and a password replaced by PasswordPlaceholder whatever WithScriptSecrets
+// says — an observer is an audit trail, and must not carry one.
+func WithStatementObserver(ctx context.Context, fn func(ScriptEntry)) context.Context {
+	if fn == nil {
+		return ctx
+	}
+	if parent := observerFrom(ctx); parent != nil {
+		own := fn
+		fn = func(e ScriptEntry) {
+			parent(e)
+			own(e)
+		}
+	}
+	return context.WithValue(ctx, observerCtxKey{}, fn)
+}
+
+func observerFrom(ctx context.Context) func(ScriptEntry) {
+	fn, _ := ctx.Value(observerCtxKey{}).(func(ScriptEntry))
+	return fn
+}
+
+// observe reports shown, a statement that ran in database with args, to
+// ctx's statement observer if there is one: at once, or once the
+// transaction commits when it ran inside InTransaction on s.
+func (s *Server) observe(ctx context.Context, database, shown string, args []any) {
+	fn := observerFrom(ctx)
+	if fn == nil {
+		return
+	}
+	sent, err := bindScriptArgs(shown, args)
+	if err != nil {
+		sent = shown
+	}
+	e := ScriptEntry{Database: database, SQL: sent}
+	if t := txFrom(ctx, s); t != nil {
+		t.hold(fn, e)
+		return
+	}
+	fn(e)
 }
 
 // ============================================================

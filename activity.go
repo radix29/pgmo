@@ -484,5 +484,6 @@ func (s *Server) signalBackend(ctx context.Context, what, stmt string, args ...a
 	if err := execScan(ctx, s.on(ctx), stmt, args, &ok); err != nil {
 		return false, fmt.Errorf("pgmo: %s: %w", what, err)
 	}
+	s.observe(ctx, s.database, stmt, args)
 	return ok, nil
 }

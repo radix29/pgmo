@@ -436,3 +436,60 @@ func TestCompareExtensionVersions(t *testing.T) {
 		t.Errorf("sorted = %q, want %q", shuffled, want)
 	}
 }
+
+// UpdateTargets reads through the extension's database, binds the name and
+// the installed version, keeps only reachable targets, guards the function
+// with pg_available_extensions, and sorts by version order (1.10 after 1.9).
+// A Ref is refused before anything is sent.
+func TestExtensionUpdateTargets(t *testing.T) {
+	f := pgmotest.New(t)
+	other := f.Database("appdb")
+	other.On(extensionMatch, rowsOf(extensionTypes, rowExtension2))
+	other.On("pg_extension_update_paths", rowsOf([]uint32{pgtype.TextOID},
+		[]any{"1.10"}, []any{"1.9"}, []any{"1.6"}))
+	d := f.Server().DatabaseRef("appdb")
+	e, err := d.ExtensionByName(t.Context(), "E x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := e.UpdateTargets(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"1.6", "1.9", "1.10"}; !slices.Equal(got, want) {
+		t.Errorf("UpdateTargets = %q, want %q", got, want)
+	}
+	last := lastQuery(other)
+	for _, w := range []string{
+		"FROM pg_catalog.pg_available_extensions a\nCROSS JOIN LATERAL pg_catalog.pg_extension_update_paths(a.name) AS p",
+		"WHERE a.name = $1::pg_catalog.text AND p.source = $2::pg_catalog.text AND p.path IS NOT NULL",
+	} {
+		if !strings.Contains(last.Text, w) {
+			t.Errorf("no %q in\n%s", w, last.Text)
+		}
+	}
+	if last.Arg(0) != "E x" || last.Arg(1) != "1.5-1" {
+		t.Errorf("args %v, want the name and the installed version", last.Args)
+	}
+
+	// None reachable reads as nil.
+	f = pgmotest.New(t)
+	f.On(extensionMatch, rowsOf(extensionTypes, rowExtension2))
+	f.On("pg_extension_update_paths", rowsOf([]uint32{pgtype.TextOID}))
+	e, err = f.Server().DatabaseRef(pgmotest.DefaultDatabase).ExtensionByName(t.Context(), "E x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := e.UpdateTargets(t.Context()); err != nil || got != nil {
+		t.Errorf("no targets: %q, %v; want nil", got, err)
+	}
+
+	n := len(other.Queries())
+	if _, err := d.ExtensionRef("E x").UpdateTargets(t.Context()); !errors.Is(err, pgmo.ErrHandleNotLoaded) ||
+		err.Error() != `pgmo: list update targets of extension "E x": `+pgmo.ErrHandleNotLoaded.Error() {
+		t.Errorf("Ref: err = %v, want ErrHandleNotLoaded", err)
+	}
+	if len(other.Queries()) != n {
+		t.Errorf("a Ref's update targets were read")
+	}
+}

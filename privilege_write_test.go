@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -378,5 +379,23 @@ func TestHandleSecurables(t *testing.T) {
 		if !reflect.DeepEqual(c.got, c.want) {
 			t.Errorf("Securable() = %+v, want %+v", c.got, c.want)
 		}
+	}
+}
+
+// Every kind lists what its GRANT accepts, as a copy; an unknown kind none.
+func TestSecurableKindPrivileges(t *testing.T) {
+	if got := pgmo.SecurableSchema.Privileges(); !slices.Equal(got, []pgmo.Privilege{pgmo.PrivilegeUsage, pgmo.PrivilegeCreate}) {
+		t.Errorf("schema: %v", got)
+	}
+	if got := pgmo.SecurableSequence.Privileges(); !slices.Equal(got, []pgmo.Privilege{pgmo.PrivilegeUsage, pgmo.PrivilegeSelect, pgmo.PrivilegeUpdate}) {
+		t.Errorf("sequence: %v", got)
+	}
+	got := pgmo.SecurableTable.Privileges()
+	got[0] = "x"
+	if pgmo.SecurableTable.Privileges()[0] != pgmo.PrivilegeSelect {
+		t.Error("the returned slice aliases pgmo's table")
+	}
+	if pgmo.SecurableKind("NOPE").Privileges() != nil {
+		t.Error("an unknown kind listed privileges")
 	}
 }

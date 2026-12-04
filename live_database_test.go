@@ -126,7 +126,16 @@ func TestLiveDatabases(t *testing.T) {
 			{"search_path", `"$user", "Odd=Name", public`},
 			{"work_mem", "64MB"},
 		},
-		Comment: "the template",
+		// Never granted on: the hard-wired default, PUBLIC's first.
+		Privileges: []PrivilegeGrant{
+			{Grantor: owner, Privilege: PrivilegeTemporary},
+			{Grantor: owner, Privilege: PrivilegeConnect},
+			{Grantee: owner, Grantor: owner, Privilege: PrivilegeCreate},
+			{Grantee: owner, Grantor: owner, Privilege: PrivilegeTemporary},
+			{Grantee: owner, Grantor: owner, Privilege: PrivilegeConnect},
+		},
+		PrivilegesDefault: true,
+		Comment:           "the template",
 	}
 	if fmt.Sprintf("%+v", got) != fmt.Sprintf("%+v", want) {
 		t.Errorf("DatabaseByName(%s) =\n%+v\nwant\n%+v", tpl, got, want)
@@ -144,6 +153,12 @@ func TestLiveDatabases(t *testing.T) {
 			d.Settings != nil || d.Comment != "" || d.ConnectionLimit != -1 || !d.AllowConnections || d.IsTemplate {
 			t.Errorf("DatabaseByName(%s) = %+v; want a plain %v database", name, d, wantProvider)
 		}
+	}
+	// The REVOKE set the ACL: PUBLIC keeps TEMPORARY alone.
+	if d, err := s.DatabaseByName(ctx, lower); err != nil || d.PrivilegesDefault ||
+		slices.Contains(d.Privileges, PrivilegeGrant{Grantor: d.Owner, Privilege: PrivilegeConnect}) ||
+		!slices.Contains(d.Privileges, PrivilegeGrant{Grantor: d.Owner, Privilege: PrivilegeTemporary}) {
+		t.Errorf("DatabaseByName(%s) after REVOKE CONNECT FROM PUBLIC: %v, privileges %+v (default %v)", lower, err, d.Privileges, d.PrivilegesDefault)
 	}
 	// Exact: a case the catalog does not hold is not found.
 	if _, err := s.DatabaseByName(ctx, fmt.Sprintf("pgmo_live_db_%d_CASE", stamp)); !errors.Is(err, ErrNotFound) {

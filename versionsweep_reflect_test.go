@@ -345,6 +345,7 @@ var sweepReaders = map[string]string{
 	"Database.Extensions":               "Database.Extensions",
 	"Database.ExtensionByName":          "Database.ExtensionByName",
 	"Extension.Members":                 "Extension.Members",
+	"Extension.UpdateTargets":           "Extension.UpdateTargets",
 	"Database.AvailableExtensions":      "Database.AvailableExtensions",
 	"Database.AvailableExtensionByName": "Database.AvailableExtensionByName",
 
@@ -571,6 +572,7 @@ var sweepMustCall = []string{
 	"Database.Extensions",
 	"Database.ExtensionByName",
 	"Extension.Members",
+	"Extension.UpdateTargets",
 	"Database.AvailableExtensions",
 	"Database.AvailableExtensionByName",
 

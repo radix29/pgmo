@@ -20,21 +20,29 @@ func databaseRows(rows ...[]any) pgmotest.Responder {
 			Types: []uint32{pgtype.OIDOID, pgtype.TextOID, pgtype.TextOID, pgtype.TextOID,
 				pgtype.TextOID, pgtype.TextOID, pgtype.TextOID, pgtype.TextOID, pgtype.TextOID, pgtype.TextOID,
 				pgtype.BoolOID, pgtype.BoolOID, pgtype.Int4OID, pgtype.TextOID,
-				pgtype.TextArrayOID, pgtype.TextOID},
+				pgtype.TextArrayOID, pgtype.BoolOID,
+				pgtype.TextArrayOID, pgtype.TextArrayOID, pgtype.TextArrayOID, pgtype.BoolArrayOID,
+				pgtype.TextOID},
 			Rows: rows,
 		}
 	}
 }
 
 // Two databases as pg18 answered for the live test's fixture: a builtin
-// provider one with two settings (a list value holding '=') and a comment,
-// and an ICU template with tailoring rules, no settings (NULL) and a limit.
+// provider one with two settings (a list value holding '='), a set ACL (a
+// grant to PUBLIC, one with the grant option) and a comment, and an ICU
+// template with tailoring rules, no settings (NULL), a limit and the default
+// ACL.
 var (
 	rowDBBuiltin = []any{uint32(16390), "app", "owner_role", "UTF8", "b", "C.UTF-8", "C", "C.UTF-8", "", "1",
 		false, true, -1, "pg_default",
-		[]string{`search_path="$user", "Odd=Name", public`, "work_mem=64MB"}, "the app"}
+		[]string{`search_path="$user", "Odd=Name", public`, "work_mem=64MB"}, false,
+		[]string{"", "owner_role"}, []string{"owner_role", "owner_role"}, []string{"CONNECT", "CREATE"}, []bool{false, true},
+		"the app"}
 	rowDBICU = []any{uint32(16391), "tpl", "postgres", "UTF8", "i", "C.UTF-8", "C.UTF-8", "und", "&a < g", "153.121",
-		true, false, 3, "pg_default", nil, ""}
+		true, false, 3, "pg_default", nil, true,
+		[]string{"", "postgres"}, []string{"postgres", "postgres"}, []string{"TEMPORARY", "CONNECT"}, []bool{false, false},
+		""}
 )
 
 // Every field is filled from its own column, settings are split at their
@@ -59,6 +67,10 @@ func TestDatabaseByNameFillsEveryField(t *testing.T) {
 			{Name: "search_path", Value: `"$user", "Odd=Name", public`},
 			{Name: "work_mem", Value: "64MB"},
 		},
+		Privileges: []pgmo.PrivilegeGrant{
+			{Grantee: "", Grantor: "owner_role", Privilege: pgmo.PrivilegeConnect},
+			{Grantee: "owner_role", Grantor: "owner_role", Privilege: pgmo.PrivilegeCreate, Grantable: true},
+		},
 		Comment: "the app",
 	}
 	g := *got
@@ -66,8 +78,8 @@ func TestDatabaseByNameFillsEveryField(t *testing.T) {
 	if !reflect.DeepEqual(g, want) {
 		t.Errorf("DatabaseByName =\n%+v\nwant\n%+v", g, want)
 	}
-	if n := reflect.TypeFor[pgmo.Database]().NumField(); n != 17 {
-		t.Errorf("Database has %d fields; this test checks 17 — add the new one", n)
+	if n := reflect.TypeFor[pgmo.Database]().NumField(); n != 19 {
+		t.Errorf("Database has %d fields; this test checks 19 — add the new one", n)
 	}
 	q := f.Queries()
 	last := q[len(q)-1]
@@ -95,7 +107,8 @@ func TestDatabasesFiltered(t *testing.T) {
 	}
 	if len(ds) != 2 || ds[1].Name != "tpl" || ds[1].Settings != nil || !ds[1].IsTemplate ||
 		ds[1].AllowConnections || ds[1].ConnectionLimit != 3 || ds[1].ICURules != "&a < g" ||
-		ds[1].LocaleProvider != pgmo.LocaleProviderICU {
+		ds[1].LocaleProvider != pgmo.LocaleProviderICU || !ds[1].PrivilegesDefault || len(ds[1].Privileges) != 2 ||
+		ds[1].Privileges[0].Privilege != pgmo.PrivilegeTemporary || !ds[1].Privileges[0].IsPublic() {
 		t.Fatalf("Databases = %+v", ds)
 	}
 	q := f.Queries()

@@ -141,6 +141,16 @@ var securableKinds = map[SecurableKind]securableKind{
 	SecurableType:               {privileges: usagePrivilege, schema: true},
 }
 
+// Privileges are the privileges a GRANT on k accepts, in the server's order
+// (the order aclexplode and \dp list them in) — what a privileges editor
+// offers as its rows. A privilege a later release added is included whatever
+// the server: MAINTAIN on a table is 17 and later (Server.Version().Major()).
+// Nil for a kind pgmo does not know. The slice is
+// the caller's.
+func (k SecurableKind) Privileges() []Privilege {
+	return slices.Clone(securableKinds[k].privileges)
+}
+
 // Securable is the object ApplyPrivileges grants on. A family's handle gives
 // its own (Table.Securable, Function.Securable…).
 type Securable struct {

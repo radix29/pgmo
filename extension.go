@@ -272,6 +272,43 @@ func (e *Extension) Members(ctx context.Context) ([]ExtensionMember, error) {
 	}, extensionMembersQuery, e.OID)
 }
 
+// extensionUpdateTargetsQuery reads the versions extension $1 can be
+// updated to from version $2: the targets pg_extension_update_paths finds a
+// path of update scripts to. Through pg_available_extensions, so an
+// extension whose control file the server no longer has reads no rows rather
+// than the function's 0A000 (found on pg15 and pg18): LATERAL calls it only
+// for a row there.
+const extensionUpdateTargetsQuery = `SELECT p.target
+FROM pg_catalog.pg_available_extensions a
+CROSS JOIN LATERAL pg_catalog.pg_extension_update_paths(a.name) AS p
+WHERE a.name = $1::pg_catalog.text AND p.source = $2::pg_catalog.text AND p.path IS NOT NULL`
+
+// UpdateTargets reads the versions ALTER EXTENSION … UPDATE TO can take the
+// extension to from its installed Version — those a chain of the server's
+// update scripts reaches, a downgrade included where scripts provide one —
+// in version order; nil for none (no script, or the control file is gone).
+// An ExtensionRef is refused (ErrHandleNotLoaded): the installed version is
+// a read's.
+func (e *Extension) UpdateTargets(ctx context.Context) ([]string, error) {
+	what := "list update targets of extension " + e.QualifiedName()
+	if e.OID == 0 {
+		return nil, fmt.Errorf("pgmo: %s: %w", what, ErrHandleNotLoaded)
+	}
+	q, err := e.db.server.onDatabase(ctx, e.db.Name)
+	if err != nil {
+		return nil, err
+	}
+	targets, err := scanRows(ctx, q, what, func(scan func(...any) error) (string, error) {
+		var v string
+		return v, scan(&v)
+	}, extensionUpdateTargetsQuery, e.Name, e.Version)
+	if err != nil || len(targets) == 0 {
+		return nil, err
+	}
+	slices.SortStableFunc(targets, compareExtensionVersions)
+	return targets, nil
+}
+
 // AvailableExtension is an extension the server can install, as its
 // control file describes it: one row of pg_available_extensions, with its
 // versions from pg_available_extension_versions. What it says is the
