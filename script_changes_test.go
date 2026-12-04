@@ -210,16 +210,26 @@ func scriptChanges(s *pgmo.Server) map[string]scriptChange {
 		"Extension.Update":     {ext, func(ctx context.Context) error { return ext.Update(ctx, "2.0") }},
 
 		// Function and procedure
-		"Function.Drop":        {f, func(ctx context.Context) error { return f.Drop(ctx, drop) }},
-		"Function.Rename":      {f, func(ctx context.Context) error { return f.Rename(ctx, "f2") }},
-		"Function.SetComment":  {f, func(ctx context.Context) error { return f.SetComment(ctx, "c") }},
-		"Function.SetOwner":    {f, func(ctx context.Context) error { return f.SetOwner(ctx, "o") }},
-		"Function.SetSchema":   {f, func(ctx context.Context) error { return f.SetSchema(ctx, "other") }},
-		"Procedure.Drop":       {pr, func(ctx context.Context) error { return pr.Drop(ctx, drop) }},
-		"Procedure.Rename":     {pr, func(ctx context.Context) error { return pr.Rename(ctx, "p2") }},
-		"Procedure.SetComment": {pr, func(ctx context.Context) error { return pr.SetComment(ctx, "c") }},
-		"Procedure.SetOwner":   {pr, func(ctx context.Context) error { return pr.SetOwner(ctx, "o") }},
-		"Procedure.SetSchema":  {pr, func(ctx context.Context) error { return pr.SetSchema(ctx, "other") }},
+		"Function.Drop":       {f, func(ctx context.Context) error { return f.Drop(ctx, drop) }},
+		"Function.Rename":     {f, func(ctx context.Context) error { return f.Rename(ctx, "f2") }},
+		"Function.SetComment": {f, func(ctx context.Context) error { return f.SetComment(ctx, "c") }},
+		"Function.SetOwner":   {f, func(ctx context.Context) error { return f.SetOwner(ctx, "o") }},
+		"Function.SetSchema":  {f, func(ctx context.Context) error { return f.SetSchema(ctx, "other") }},
+		"Function.Alter": {f, func(ctx context.Context) error {
+			return f.Alter(ctx, pgmo.FunctionChanges{Volatility: pgmo.VolatilityStable, Strict: new(true), Cost: new(5.0)})
+		}},
+		"Function.SetParameter":   {f, func(ctx context.Context) error { return f.SetParameter(ctx, "search_path", "app") }},
+		"Function.ResetParameter": {f, func(ctx context.Context) error { return f.ResetParameter(ctx, "search_path") }},
+		"Procedure.Drop":          {pr, func(ctx context.Context) error { return pr.Drop(ctx, drop) }},
+		"Procedure.Rename":        {pr, func(ctx context.Context) error { return pr.Rename(ctx, "p2") }},
+		"Procedure.SetComment":    {pr, func(ctx context.Context) error { return pr.SetComment(ctx, "c") }},
+		"Procedure.SetOwner":      {pr, func(ctx context.Context) error { return pr.SetOwner(ctx, "o") }},
+		"Procedure.SetSchema":     {pr, func(ctx context.Context) error { return pr.SetSchema(ctx, "other") }},
+		"Procedure.Alter": {pr, func(ctx context.Context) error {
+			return pr.Alter(ctx, pgmo.ProcedureChanges{SecurityDefiner: new(true)})
+		}},
+		"Procedure.SetParameter":   {pr, func(ctx context.Context) error { return pr.SetParameter(ctx, "work_mem", "64MB") }},
+		"Procedure.ResetParameter": {pr, func(ctx context.Context) error { return pr.ResetParameter(ctx, "work_mem") }},
 
 		// Materialized view
 		"MaterializedView.CreateIndex": {mv, func(ctx context.Context) error { return mv.CreateIndex(ctx, ix) }},
@@ -266,6 +276,16 @@ func scriptChanges(s *pgmo.Server) map[string]scriptChange {
 		"MaterializedView.SetIndexComment": {mv, func(ctx context.Context) error { return mv.SetIndexComment(ctx, "i", "c") }},
 		"MaterializedView.SetOwner":        {mv, func(ctx context.Context) error { return mv.SetOwner(ctx, "o") }},
 		"MaterializedView.SetSchema":       {mv, func(ctx context.Context) error { return mv.SetSchema(ctx, "other") }},
+		"MaterializedView.SetOptions": {mv, func(ctx context.Context) error {
+			return mv.SetOptions(ctx, pgmo.ParameterSetting{Name: "fillfactor", Value: "70"})
+		}},
+		"MaterializedView.ResetOptions":  {mv, func(ctx context.Context) error { return mv.ResetOptions(ctx, "fillfactor") }},
+		"MaterializedView.SetTablespace": {mv, func(ctx context.Context) error { return mv.SetTablespace(ctx, "ts") }},
+		"MaterializedView.SetIndexOptions": {mv, func(ctx context.Context) error {
+			return mv.SetIndexOptions(ctx, "i", pgmo.ParameterSetting{Name: "fillfactor", Value: "70"})
+		}},
+		"MaterializedView.ResetIndexOptions":  {mv, func(ctx context.Context) error { return mv.ResetIndexOptions(ctx, "i", "fillfactor") }},
+		"MaterializedView.SetIndexTablespace": {mv, func(ctx context.Context) error { return mv.SetIndexTablespace(ctx, "i", "ts") }},
 
 		// Policy
 		"Policy.Alter": {pol, func(ctx context.Context) error {
@@ -383,6 +403,16 @@ func scriptChanges(s *pgmo.Server) map[string]scriptChange {
 		"Table.SetRowSecurity":       {tb, func(ctx context.Context) error { return tb.SetRowSecurity(ctx, true) }},
 		"Table.SetSchema":            {tb, func(ctx context.Context) error { return tb.SetSchema(ctx, "other") }},
 		"Table.ValidateConstraint":   {tb, func(ctx context.Context) error { return tb.ValidateConstraint(ctx, "k") }},
+		"Table.SetOptions": {tb, func(ctx context.Context) error {
+			return tb.SetOptions(ctx, pgmo.ParameterSetting{Name: "fillfactor", Value: "70"})
+		}},
+		"Table.ResetOptions":  {tb, func(ctx context.Context) error { return tb.ResetOptions(ctx, "fillfactor") }},
+		"Table.SetTablespace": {tb, func(ctx context.Context) error { return tb.SetTablespace(ctx, "ts") }},
+		"Table.SetIndexOptions": {tb, func(ctx context.Context) error {
+			return tb.SetIndexOptions(ctx, "i", pgmo.ParameterSetting{Name: "fillfactor", Value: "70"})
+		}},
+		"Table.ResetIndexOptions":  {tb, func(ctx context.Context) error { return tb.ResetIndexOptions(ctx, "i", "fillfactor") }},
+		"Table.SetIndexTablespace": {tb, func(ctx context.Context) error { return tb.SetIndexTablespace(ctx, "i", "ts") }},
 
 		// Tablespace
 		"Tablespace.Drop":         {ts, func(ctx context.Context) error { return ts.Drop(ctx) }},
@@ -415,6 +445,9 @@ func scriptChanges(s *pgmo.Server) map[string]scriptChange {
 		"View.SetComment": {v, func(ctx context.Context) error { return v.SetComment(ctx, "c") }},
 		"View.SetOwner":   {v, func(ctx context.Context) error { return v.SetOwner(ctx, "o") }},
 		"View.SetSchema":  {v, func(ctx context.Context) error { return v.SetSchema(ctx, "other") }},
+		"View.Alter": {v, func(ctx context.Context) error {
+			return v.Alter(ctx, pgmo.ViewChanges{CheckOption: new(pgmo.CheckOptionNone), SecurityBarrier: new(true)})
+		}},
 	}
 }
 

@@ -277,6 +277,23 @@ func (r relationIndexes) comment(ctx context.Context, name, text string) error {
 	return nil
 }
 
+// alter runs ALTER INDEX on the relation's index name as the operation
+// verb, action building the subcommand or refusing it.
+func (r relationIndexes) alter(ctx context.Context, verb, name string, action func() (string, error)) error {
+	idx, op, err := r.index(verb, name)
+	if err != nil {
+		return err
+	}
+	act, err := action()
+	if err != nil {
+		return fmt.Errorf("pgmo: %s: %w", op, err)
+	}
+	if err := r.db.exec(ctx, "ALTER INDEX "+idx+" "+act); err != nil {
+		return fmt.Errorf("pgmo: %s: %w", op, err)
+	}
+	return nil
+}
+
 func (t *Table) indexes() relationIndexes {
 	return relationIndexes{db: t.db, keyword: "TABLE", schema: t.Schema, name: t.Name}
 }
@@ -332,4 +349,44 @@ func (m *MaterializedView) RenameIndex(ctx context.Context, name, newName string
 // "" removing it.
 func (m *MaterializedView) SetIndexComment(ctx context.Context, name, text string) error {
 	return m.indexes().comment(ctx, name, text)
+}
+
+// SetIndexOptions sets the storage parameters of the table's index name
+// (ALTER INDEX … SET (…)): fillfactor, deduplicate_items, fastupdate,
+// pages_per_range… as the access method takes them. A changed fillfactor
+// applies to pages written from now on; REINDEX rewrites the rest.
+func (t *Table) SetIndexOptions(ctx context.Context, name string, options ...ParameterSetting) error {
+	return t.indexes().alter(ctx, "set options of", name, setOptionsAction(options))
+}
+
+// ResetIndexOptions resets the storage parameters names of the table's
+// index name to their defaults (ALTER INDEX … RESET (…)).
+func (t *Table) ResetIndexOptions(ctx context.Context, name string, names ...string) error {
+	return t.indexes().alter(ctx, "reset options of", name, resetOptionsAction(names))
+}
+
+// SetIndexTablespace moves the table's index name to tablespace (ALTER
+// INDEX … SET TABLESPACE), copying its files under an ACCESS EXCLUSIVE lock
+// on the index. A partitioned table's index holds no data: the tablespace is
+// where its new partitions' indexes go.
+func (t *Table) SetIndexTablespace(ctx context.Context, name, tablespace string) error {
+	return t.indexes().alter(ctx, "set tablespace of", name, setTablespaceAction(tablespace))
+}
+
+// SetIndexOptions sets the storage parameters of the materialized view's
+// index name, as Table.SetIndexOptions does.
+func (m *MaterializedView) SetIndexOptions(ctx context.Context, name string, options ...ParameterSetting) error {
+	return m.indexes().alter(ctx, "set options of", name, setOptionsAction(options))
+}
+
+// ResetIndexOptions resets the storage parameters names of the materialized
+// view's index name.
+func (m *MaterializedView) ResetIndexOptions(ctx context.Context, name string, names ...string) error {
+	return m.indexes().alter(ctx, "reset options of", name, resetOptionsAction(names))
+}
+
+// SetIndexTablespace moves the materialized view's index name to
+// tablespace, as Table.SetIndexTablespace does.
+func (m *MaterializedView) SetIndexTablespace(ctx context.Context, name, tablespace string) error {
+	return m.indexes().alter(ctx, "set tablespace of", name, setTablespaceAction(tablespace))
 }

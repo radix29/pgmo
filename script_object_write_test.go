@@ -63,6 +63,15 @@ func TestScriptObjectWrites(t *testing.T) {
 		{"view set schema", func(ctx context.Context) error { return d.ViewRef(`My "S"`, "user").SetSchema(ctx, "app") }, `ALTER VIEW "My ""S"""."user" SET SCHEMA app`},
 		{"view owner", func(ctx context.Context) error { return v.SetOwner(ctx, "o'brien") }, `ALTER VIEW "My ""S"""."user" OWNER TO "o'brien"`},
 		{"view comment", func(ctx context.Context) error { return v.SetComment(ctx, `a\b`) }, `COMMENT ON VIEW "My ""S"""."user" IS E'a\\b'`},
+		{"view alter, set", func(ctx context.Context) error {
+			return v.Alter(ctx, pgmo.ViewChanges{SecurityBarrier: new(true), SecurityInvoker: new(false)})
+		}, `ALTER VIEW "My ""S"""."user" SET (security_barrier = 'true', security_invoker = 'false')`},
+		{"view alter, no check option", func(ctx context.Context) error {
+			return v.Alter(ctx, pgmo.ViewChanges{CheckOption: new(pgmo.CheckOptionNone)})
+		}, `ALTER VIEW "My ""S"""."user" RESET (check_option)`},
+		{"view alter, check option", func(ctx context.Context) error {
+			return v.Alter(ctx, pgmo.ViewChanges{CheckOption: new(pgmo.CheckOptionCascaded)})
+		}, `ALTER VIEW "My ""S"""."user" SET (check_option = 'cascaded')`},
 
 		// Materialized views
 		{"matview create", func(ctx context.Context) error {
@@ -90,6 +99,20 @@ func TestScriptObjectWrites(t *testing.T) {
 		}, `ALTER MATERIALIZED VIEW "My ""S"""."user" SET SCHEMA "user"`},
 		{"matview owner", func(ctx context.Context) error { return mv.SetOwner(ctx, "user") }, `ALTER MATERIALIZED VIEW "My ""S"""."user" OWNER TO "user"`},
 		{"matview comment", func(ctx context.Context) error { return mv.SetComment(ctx, "") }, `COMMENT ON MATERIALIZED VIEW "My ""S"""."user" IS NULL`},
+		{"matview set options", func(ctx context.Context) error {
+			return mv.SetOptions(ctx, pgmo.ParameterSetting{Name: "fillfactor", Value: "70"}, pgmo.ParameterSetting{Name: "toast.autovacuum_enabled", Value: "off"})
+		}, `ALTER MATERIALIZED VIEW "My ""S"""."user" SET (fillfactor = '70', toast.autovacuum_enabled = 'off')`},
+		{"matview reset options", func(ctx context.Context) error { return mv.ResetOptions(ctx, "fillfactor", "toast.autovacuum_enabled") },
+			`ALTER MATERIALIZED VIEW "My ""S"""."user" RESET (fillfactor, toast.autovacuum_enabled)`},
+		{"matview set tablespace", func(ctx context.Context) error { return mv.SetTablespace(ctx, `T"s`) },
+			`ALTER MATERIALIZED VIEW "My ""S"""."user" SET TABLESPACE "T""s"`},
+		{"matview index options", func(ctx context.Context) error {
+			return mv.SetIndexOptions(ctx, `I"x`, pgmo.ParameterSetting{Name: "fillfactor", Value: "70"})
+		}, `ALTER INDEX "My ""S"""."I""x" SET (fillfactor = '70')`},
+		{"matview index reset", func(ctx context.Context) error { return mv.ResetIndexOptions(ctx, "i", "fillfactor") },
+			`ALTER INDEX "My ""S""".i RESET (fillfactor)`},
+		{"matview index tablespace", func(ctx context.Context) error { return mv.SetIndexTablespace(ctx, "i", "user") },
+			`ALTER INDEX "My ""S""".i SET TABLESPACE "user"`},
 
 		// Functions and procedures
 		{"function create, sql", func(ctx context.Context) error {
@@ -139,6 +162,17 @@ func TestScriptObjectWrites(t *testing.T) {
 			`ALTER FUNCTION "My ""S"""."user"(integer, "My S".mood[]) OWNER TO "user"`},
 		{"function comment", func(ctx context.Context) error { return fn.SetComment(ctx, "o'brien") },
 			`COMMENT ON FUNCTION "My ""S"""."user"(integer, "My S".mood[]) IS 'o''brien'`},
+		{"function alter, every change", func(ctx context.Context) error {
+			return fn.Alter(ctx, pgmo.FunctionChanges{Volatility: pgmo.VolatilityImmutable, Strict: new(true), SecurityDefiner: new(true),
+				Leakproof: new(false), Parallel: pgmo.ParallelSafe, Cost: new(0.5), Rows: new(1e6)})
+		}, `ALTER FUNCTION "My ""S"""."user"(integer, "My S".mood[]) IMMUTABLE STRICT SECURITY DEFINER NOT LEAKPROOF PARALLEL SAFE COST 0.5 ROWS 1e+06`},
+		{"function alter, inverses", func(ctx context.Context) error {
+			return fn.Alter(ctx, pgmo.FunctionChanges{Strict: new(false), SecurityDefiner: new(false), Leakproof: new(true)})
+		}, `ALTER FUNCTION "My ""S"""."user"(integer, "My S".mood[]) CALLED ON NULL INPUT SECURITY INVOKER LEAKPROOF`},
+		{"function set parameter", func(ctx context.Context) error { return fn.SetParameter(ctx, "search_path", "app", "$user", `My "S"`) },
+			`ALTER FUNCTION "My ""S"""."user"(integer, "My S".mood[]) SET search_path = 'app', '$user', 'My "S"'`},
+		{"function reset parameter", func(ctx context.Context) error { return fn.ResetParameter(ctx, "work_mem") },
+			`ALTER FUNCTION "My ""S"""."user"(integer, "My S".mood[]) RESET work_mem`},
 		{"procedure create", func(ctx context.Context) error {
 			_, err := d.CreateProcedure(ctx, pgmo.CreateProcedureRequest{Schema: "app", Name: `P"r`,
 				Arguments: []pgmo.RoutineArgumentSpec{{Name: "a", Type: "integer"}, {Mode: pgmo.ArgumentInOut, Name: "b", Type: "text"},
@@ -161,6 +195,14 @@ func TestScriptObjectWrites(t *testing.T) {
 			`ALTER PROCEDURE app.p() SET SCHEMA "user"`},
 		{"procedure owner", func(ctx context.Context) error { return pr.SetOwner(ctx, "o'brien") }, `ALTER PROCEDURE app."P""r"() OWNER TO "o'brien"`},
 		{"procedure comment", func(ctx context.Context) error { return pr.SetComment(ctx, "x") }, `COMMENT ON PROCEDURE app."P""r"() IS 'x'`},
+		{"procedure alter", func(ctx context.Context) error {
+			return pr.Alter(ctx, pgmo.ProcedureChanges{SecurityDefiner: new(false)})
+		},
+			`ALTER PROCEDURE app."P""r"() SECURITY INVOKER`},
+		{"procedure set parameter", func(ctx context.Context) error { return pr.SetParameter(ctx, "lock_timeout", "1s") },
+			`ALTER PROCEDURE app."P""r"() SET lock_timeout = '1s'`},
+		{"procedure reset parameter", func(ctx context.Context) error { return pr.ResetParameter(ctx, `My"P`) },
+			`ALTER PROCEDURE app."P""r"() RESET "My""P"`},
 
 		// Sequences
 		{"sequence create", func(ctx context.Context) error {

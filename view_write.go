@@ -143,6 +143,64 @@ func (v *View) SetComment(ctx context.Context, text string) error {
 	return commentObject(ctx, v.ddl, text, &v.Comment)
 }
 
+// ViewChanges is a partial alter of a view's options; a nil field is left
+// as it is.
+type ViewChanges struct {
+	// CheckOption is check_option: CheckOptionLocal or CheckOptionCascaded
+	// sets it, CheckOptionNone removes it.
+	CheckOption *ViewCheckOption
+
+	// SecurityBarrier and SecurityInvoker are the security_barrier and
+	// security_invoker options (CreateViewRequest's).
+	SecurityBarrier *bool
+	SecurityInvoker *bool
+}
+
+// Alter applies c: one ALTER VIEW … SET (…) for the options set, then one
+// ALTER VIEW … RESET (check_option) for a check option removed — ALTER VIEW
+// takes one of the two forms at a time. Mirrored onto the matching fields
+// (not under WithScript); Options is not. An empty c sends nothing.
+func (v *View) Alter(ctx context.Context, c ViewChanges) error {
+	o, err := v.ddl("alter")
+	if err != nil {
+		return err
+	}
+	var set []ParameterSetting
+	reset := false
+	if c.CheckOption != nil {
+		switch *c.CheckOption {
+		case CheckOptionNone:
+			reset = true
+		case CheckOptionLocal, CheckOptionCascaded:
+			set = append(set, ParameterSetting{Name: "check_option", Value: string(*c.CheckOption)})
+		default:
+			return invalidf("pgmo: %s: unknown check option %q", o.op("alter"), string(*c.CheckOption))
+		}
+	}
+	if c.SecurityBarrier != nil {
+		set = append(set, ParameterSetting{Name: "security_barrier", Value: strconv.FormatBool(*c.SecurityBarrier)})
+	}
+	if c.SecurityInvoker != nil {
+		set = append(set, ParameterSetting{Name: "security_invoker", Value: strconv.FormatBool(*c.SecurityInvoker)})
+	}
+	if len(set) > 0 {
+		if err := o.alterWith(ctx, "alter", setOptionsAction(set)); err != nil {
+			return err
+		}
+	}
+	if reset {
+		if err := o.alterWith(ctx, "alter", resetOptionsAction([]string{"check_option"})); err != nil {
+			return err
+		}
+	}
+	if c.CheckOption != nil {
+		setIfApplied(ctx, &v.CheckOption, *c.CheckOption)
+	}
+	setPtrIfApplied(ctx, &v.SecurityBarrier, c.SecurityBarrier)
+	setPtrIfApplied(ctx, &v.SecurityInvoker, c.SecurityInvoker)
+	return nil
+}
+
 // ------------------------------------------------------------
 // Materialized views
 // ------------------------------------------------------------
@@ -288,4 +346,36 @@ func (m *MaterializedView) SetOwner(ctx context.Context, role string) error {
 // mirrored onto Comment (not under WithScript).
 func (m *MaterializedView) SetComment(ctx context.Context, text string) error {
 	return commentObject(ctx, m.ddl, text, &m.Comment)
+}
+
+// SetOptions sets the materialized view's storage parameters (ALTER
+// MATERIALIZED VIEW … SET (…)), a TOAST table's with a "toast." prefix.
+// Options is not mirrored: read the view again.
+func (m *MaterializedView) SetOptions(ctx context.Context, options ...ParameterSetting) error {
+	o, err := m.ddl("set options of")
+	if err != nil {
+		return err
+	}
+	return o.alterWith(ctx, "set options of", setOptionsAction(options))
+}
+
+// ResetOptions resets the materialized view's storage parameters names to
+// their defaults (ALTER MATERIALIZED VIEW … RESET (…)).
+func (m *MaterializedView) ResetOptions(ctx context.Context, names ...string) error {
+	o, err := m.ddl("reset options of")
+	if err != nil {
+		return err
+	}
+	return o.alterWith(ctx, "reset options of", resetOptionsAction(names))
+}
+
+// SetTablespace moves the materialized view to tablespace (ALTER
+// MATERIALIZED VIEW … SET TABLESPACE), as Table.SetTablespace; Tablespace is
+// not mirrored.
+func (m *MaterializedView) SetTablespace(ctx context.Context, tablespace string) error {
+	o, err := m.ddl("set tablespace of")
+	if err != nil {
+		return err
+	}
+	return o.alterWith(ctx, "set tablespace of", setTablespaceAction(tablespace))
 }

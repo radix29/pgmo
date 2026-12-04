@@ -189,6 +189,24 @@ func TestScriptTableWrites(t *testing.T) {
 		{"index comment", func(ctx context.Context) error {
 			return tb.SetIndexComment(ctx, "user", "o'brien")
 		}, `COMMENT ON INDEX "My ""S"""."user" IS 'o''brien'`},
+		{"set options", func(ctx context.Context) error {
+			return tb.SetOptions(ctx, pgmo.ParameterSetting{Name: "fillfactor", Value: "70"}, pgmo.ParameterSetting{Name: "toast.autovacuum_enabled", Value: "off"})
+		}, `ALTER TABLE "My ""S"""."user" SET (fillfactor = '70', toast.autovacuum_enabled = 'off')`},
+		{"reset options", func(ctx context.Context) error {
+			return tb.ResetOptions(ctx, "fillfactor", `toast.My"P`)
+		}, `ALTER TABLE "My ""S"""."user" RESET (fillfactor, toast."My""P")`},
+		{"set tablespace", func(ctx context.Context) error {
+			return tb.SetTablespace(ctx, `T"s`)
+		}, `ALTER TABLE "My ""S"""."user" SET TABLESPACE "T""s"`},
+		{"index options", func(ctx context.Context) error {
+			return tb.SetIndexOptions(ctx, "user", pgmo.ParameterSetting{Name: "deduplicate_items", Value: "off"})
+		}, `ALTER INDEX "My ""S"""."user" SET (deduplicate_items = 'off')`},
+		{"index reset options", func(ctx context.Context) error {
+			return tb.ResetIndexOptions(ctx, `I"x`, "fillfactor")
+		}, `ALTER INDEX "My ""S"""."I""x" RESET (fillfactor)`},
+		{"index tablespace", func(ctx context.Context) error {
+			return tb.SetIndexTablespace(ctx, "i", "pg_default")
+		}, `ALTER INDEX "My ""S""".i SET TABLESPACE pg_default`},
 		{"matview index", func(ctx context.Context) error {
 			return d.MaterializedViewRef("app", "mv").CreateIndex(ctx, pgmo.CreateIndexRequest{Name: "u", Unique: true, Columns: []pgmo.IndexColumn{{Column: "id"}}})
 		}, `CREATE UNIQUE INDEX u ON app.mv (id)`},

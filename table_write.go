@@ -498,6 +498,30 @@ func (t *Table) SetComment(ctx context.Context, text string) error {
 	return commentObject(ctx, t.ddl, text, &t.Comment)
 }
 
+// SetOptions sets the table's storage parameters (ALTER TABLE … SET (…)):
+// fillfactor, autovacuum_*, parallel_workers…, a TOAST table's with a
+// "toast." prefix, each value a literal the server parses. Options is not
+// mirrored: read the table again.
+func (t *Table) SetOptions(ctx context.Context, options ...ParameterSetting) error {
+	return t.alter(ctx, "set options of", setOptionsAction(options))
+}
+
+// ResetOptions resets the table's storage parameters names to their
+// defaults (ALTER TABLE … RESET (…)). Options is not mirrored.
+func (t *Table) ResetOptions(ctx context.Context, names ...string) error {
+	return t.alter(ctx, "reset options of", resetOptionsAction(names))
+}
+
+// SetTablespace moves the table to tablespace (ALTER TABLE … SET
+// TABLESPACE). The server copies the table's files under an ACCESS
+// EXCLUSIVE lock; its indexes stay where they are. A partitioned table holds
+// no data: the tablespace is where its new partitions go. Tablespace is not
+// mirrored — the database's default tablespace reads as "" — so read the
+// table again.
+func (t *Table) SetTablespace(ctx context.Context, tablespace string) error {
+	return t.alter(ctx, "set tablespace of", setTablespaceAction(tablespace))
+}
+
 // ------------------------------------------------------------
 // Columns
 // ------------------------------------------------------------

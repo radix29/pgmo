@@ -96,7 +96,9 @@ Module `github.com/radix29/pgmo`, MIT.
   `type_write.go`, `CreateTrigger`/`SetEnabled` in `trigger_write.go`,
   `CreateEventTrigger` in `event_trigger_write.go`, `CreateExtension`/
   `Update` in `extension_write.go`, `CreateTablespace` and its alters in
-  `tablespace_write.go`, `Database.SetComment`, `Role.SetComment`;
+  `tablespace_write.go`, P8.5c's relation option/tablespace alters (`setOptionsAction` & co. in
+  `object_write.go`), `View.Alter`, `Function.Alter`/`Procedure.Alter` and the routines'
+  `SetParameter`/`ResetParameter`, `Database.SetComment`, `Role.SetComment`;
   `pgsql.QuoteDollar`; P4.13.4's privilege writes — `ApplyPrivileges` on
   `Database` and `Server` (`Securable`, `PrivilegeChange`, every handle's
   `Securable()`) and `AlterDefaultPrivileges` in `privilege_write.go`;

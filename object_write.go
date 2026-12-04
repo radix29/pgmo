@@ -279,3 +279,57 @@ func commentObject(ctx context.Context, ddl ddlOf, text string, dst *string) err
 	setIfApplied(ctx, dst, text)
 	return nil
 }
+
+// setOptionsAction is ALTER …'s SET (…) subcommand over options, a storage
+// parameter list as storageParameters writes it; none is refused.
+func setOptionsAction(options []ParameterSetting) func() (string, error) {
+	return func() (string, error) {
+		if len(options) == 0 {
+			return "", invalidf("no options")
+		}
+		opts, err := storageParameters(options)
+		if err != nil {
+			return "", err
+		}
+		return "SET " + opts, nil
+	}
+}
+
+// resetOptionsAction is ALTER …'s RESET (…) subcommand over the storage
+// parameters names; none is refused.
+func resetOptionsAction(names []string) func() (string, error) {
+	return func() (string, error) {
+		if len(names) == 0 {
+			return "", invalidf("no options")
+		}
+		quoted := make([]string, len(names))
+		for i, n := range names {
+			var err error
+			if quoted[i], err = storageParameterName(n); err != nil {
+				return "", err
+			}
+		}
+		return "RESET (" + strings.Join(quoted, ", ") + ")", nil
+	}
+}
+
+// setTablespaceAction is ALTER …'s SET TABLESPACE subcommand; "" is
+// refused (pg_default names the database's default explicitly).
+func setTablespaceAction(tablespace string) func() (string, error) {
+	return func() (string, error) {
+		if tablespace == "" {
+			return "", invalidf("no tablespace")
+		}
+		return "SET TABLESPACE " + pgsql.QuoteIdent(tablespace), nil
+	}
+}
+
+// alterWith runs ALTER <keyword> <name> <action> as the operation verb,
+// action building the subcommand or refusing it.
+func (o ddlObject) alterWith(ctx context.Context, verb string, action func() (string, error)) error {
+	act, err := action()
+	if err != nil {
+		return fmt.Errorf("pgmo: %s: %w", o.op(verb), err)
+	}
+	return o.do(ctx, verb, "ALTER "+o.keyword+" "+o.name+" "+act)
+}

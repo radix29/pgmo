@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 
@@ -423,4 +424,187 @@ func (p *Procedure) SetOwner(ctx context.Context, role string) error {
 // Comment (not under WithScript).
 func (p *Procedure) SetComment(ctx context.Context, text string) error {
 	return commentObject(ctx, p.ddl, text, &p.Comment)
+}
+
+// FunctionChanges is a partial ALTER FUNCTION: each field set is one
+// action, nil (or "") leaves it as it is.
+type FunctionChanges struct {
+	// Volatility is IMMUTABLE, STABLE or VOLATILE.
+	Volatility Volatility
+
+	// Strict is STRICT (true) or CALLED ON NULL INPUT (false).
+	Strict *bool
+
+	// SecurityDefiner is SECURITY DEFINER (true) or SECURITY INVOKER.
+	SecurityDefiner *bool
+
+	// Leakproof is LEAKPROOF or NOT LEAKPROOF; only a superuser sets it.
+	Leakproof *bool
+
+	// Parallel is PARALLEL SAFE, RESTRICTED or UNSAFE.
+	Parallel ParallelSafety
+
+	// Cost is COST, positive; Rows is ROWS, positive, which the server
+	// takes only for a set-returning function.
+	Cost *float64
+	Rows *float64
+}
+
+// actions are c's ALTER FUNCTION actions in the order the grammar lists
+// them, or the refusal of one that cannot be written.
+func (c FunctionChanges) actions() ([]string, error) {
+	var out []string
+	switch c.Volatility {
+	case "":
+	case VolatilityImmutable, VolatilityStable, VolatilityVolatile:
+		out = append(out, c.Volatility.String())
+	default:
+		return nil, invalidf("unknown volatility %q", string(c.Volatility))
+	}
+	if c.Strict != nil {
+		out = append(out, map[bool]string{true: "STRICT", false: "CALLED ON NULL INPUT"}[*c.Strict])
+	}
+	if c.SecurityDefiner != nil {
+		out = append(out, securityClause(*c.SecurityDefiner))
+	}
+	if c.Leakproof != nil {
+		out = append(out, map[bool]string{true: "LEAKPROOF", false: "NOT LEAKPROOF"}[*c.Leakproof])
+	}
+	switch c.Parallel {
+	case "":
+	case ParallelSafe, ParallelRestricted, ParallelUnsafe:
+		out = append(out, "PARALLEL "+c.Parallel.String())
+	default:
+		return nil, invalidf("unknown parallel safety %q", string(c.Parallel))
+	}
+	for _, e := range []struct {
+		word string
+		v    *float64
+	}{{"COST", c.Cost}, {"ROWS", c.Rows}} {
+		if e.v == nil {
+			continue
+		}
+		if !(*e.v > 0) || math.IsInf(*e.v, 1) {
+			return nil, invalidf("%s must be a positive number, not %v", e.word, *e.v)
+		}
+		out = append(out, e.word+" "+strconv.FormatFloat(*e.v, 'g', -1, 64))
+	}
+	return out, nil
+}
+
+// securityClause is SECURITY DEFINER or SECURITY INVOKER.
+func securityClause(definer bool) string {
+	if definer {
+		return "SECURITY DEFINER"
+	}
+	return "SECURITY INVOKER"
+}
+
+// Alter applies every change set on c in one ALTER FUNCTION, mirrored onto
+// the matching fields (not under WithScript). An empty c sends nothing.
+func (f *Function) Alter(ctx context.Context, c FunctionChanges) error {
+	o, err := f.ddl("alter")
+	if err != nil {
+		return err
+	}
+	acts, err := c.actions()
+	if err != nil {
+		return fmt.Errorf("pgmo: %s: %w", o.op("alter"), err)
+	}
+	if len(acts) == 0 {
+		return nil
+	}
+	if err := o.do(ctx, "alter", "ALTER FUNCTION "+o.name+" "+strings.Join(acts, " ")); err != nil {
+		return err
+	}
+	if c.Volatility != "" {
+		setIfApplied(ctx, &f.Volatility, c.Volatility)
+	}
+	setPtrIfApplied(ctx, &f.Strict, c.Strict)
+	setPtrIfApplied(ctx, &f.SecurityDefiner, c.SecurityDefiner)
+	setPtrIfApplied(ctx, &f.Leakproof, c.Leakproof)
+	if c.Parallel != "" {
+		setIfApplied(ctx, &f.Parallel, c.Parallel)
+	}
+	setPtrIfApplied(ctx, &f.Cost, c.Cost)
+	setPtrIfApplied(ctx, &f.Rows, c.Rows)
+	return nil
+}
+
+// routineSetParameter is ALTER FUNCTION/PROCEDURE … SET name = values: the
+// parameter set while the routine runs, values as ParameterSetting.Values
+// splits a stored one.
+func routineSetParameter(ctx context.Context, ddl ddlOf, name string, values []string) error {
+	o, err := ddl("set parameter of")
+	if err != nil {
+		return err
+	}
+	if name == "" {
+		return invalidf("pgmo: %s: no parameter", o.op("set parameter of"))
+	}
+	if len(values) == 0 {
+		return invalidf("pgmo: %s: parameter %q: no value; ResetParameter removes one", o.op("set parameter of"), name)
+	}
+	return o.alterWith(ctx, "set parameter of", fixed("SET "+parameterAssignment(name, values)))
+}
+
+// routineResetParameter is ALTER FUNCTION/PROCEDURE … RESET name.
+func routineResetParameter(ctx context.Context, ddl ddlOf, name string) error {
+	o, err := ddl("reset parameter of")
+	if err != nil {
+		return err
+	}
+	if name == "" {
+		return invalidf("pgmo: %s: no parameter", o.op("reset parameter of"))
+	}
+	return o.alterWith(ctx, "reset parameter of", fixed("RESET "+pgsql.QuoteIdent(name)))
+}
+
+// SetParameter makes the function set parameter name to values while it
+// runs (ALTER FUNCTION … SET), a list parameter one element each
+// (search_path's schemas). Settings is not mirrored: read the function
+// again.
+func (f *Function) SetParameter(ctx context.Context, name string, values ...string) error {
+	return routineSetParameter(ctx, f.ddl, name, values)
+}
+
+// ResetParameter removes the function's setting of parameter name (ALTER
+// FUNCTION … RESET); removing one it does not set succeeds.
+func (f *Function) ResetParameter(ctx context.Context, name string) error {
+	return routineResetParameter(ctx, f.ddl, name)
+}
+
+// ProcedureChanges is a partial ALTER PROCEDURE; nil leaves a field as it
+// is.
+type ProcedureChanges struct {
+	// SecurityDefiner is SECURITY DEFINER (true) or SECURITY INVOKER.
+	SecurityDefiner *bool
+}
+
+// Alter applies c in one ALTER PROCEDURE, mirrored onto the matching fields
+// (not under WithScript). An empty c sends nothing.
+func (p *Procedure) Alter(ctx context.Context, c ProcedureChanges) error {
+	if c.SecurityDefiner == nil {
+		return nil
+	}
+	o, err := p.ddl("alter")
+	if err != nil {
+		return err
+	}
+	if err := o.alterWith(ctx, "alter", fixed(securityClause(*c.SecurityDefiner))); err != nil {
+		return err
+	}
+	setPtrIfApplied(ctx, &p.SecurityDefiner, c.SecurityDefiner)
+	return nil
+}
+
+// SetParameter makes the procedure set parameter name to values while it
+// runs, as Function.SetParameter.
+func (p *Procedure) SetParameter(ctx context.Context, name string, values ...string) error {
+	return routineSetParameter(ctx, p.ddl, name, values)
+}
+
+// ResetParameter removes the procedure's setting of parameter name.
+func (p *Procedure) ResetParameter(ctx context.Context, name string) error {
+	return routineResetParameter(ctx, p.ddl, name)
 }
