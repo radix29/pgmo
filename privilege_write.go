@@ -151,6 +151,23 @@ func (k SecurableKind) Privileges() []Privilege {
 	return slices.Clone(securableKinds[k].privileges)
 }
 
+// PublicDefaults are the privileges PUBLIC holds on a new object of kind k,
+// before any GRANT or REVOKE (the server's acldefault): EXECUTE on a routine,
+// USAGE on a type, a domain or a language, CONNECT and TEMPORARY on a
+// database, nothing on the others. What a create dialog shows PUBLIC as
+// holding, so that taking one away is a REVOKE. The slice is the caller's.
+func (k SecurableKind) PublicDefaults() []Privilege {
+	switch k {
+	case SecurableFunction, SecurableProcedure, SecurableRoutine:
+		return slices.Clone(executePrivilege)
+	case SecurableType, SecurableDomain, SecurableLanguage:
+		return slices.Clone(usagePrivilege)
+	case SecurableDatabase:
+		return []Privilege{PrivilegeConnect, PrivilegeTemporary}
+	}
+	return nil
+}
+
 // Securable is the object ApplyPrivileges grants on. A family's handle gives
 // its own (Table.Securable, Function.Securable…).
 type Securable struct {

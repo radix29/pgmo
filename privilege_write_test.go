@@ -399,3 +399,33 @@ func TestSecurableKindPrivileges(t *testing.T) {
 		t.Error("an unknown kind listed privileges")
 	}
 }
+
+// PUBLIC's defaults per kind are acldefault's (checked on pg15 and pg18:
+// acldefault('f'|'T'|'l'|'d'|'n'|'r'|'s'|'t', owner)), and the slice is the
+// caller's.
+func TestSecurableKindPublicDefaults(t *testing.T) {
+	for _, c := range []struct {
+		kind pgmo.SecurableKind
+		want []pgmo.Privilege
+	}{
+		{pgmo.SecurableFunction, []pgmo.Privilege{pgmo.PrivilegeExecute}},
+		{pgmo.SecurableProcedure, []pgmo.Privilege{pgmo.PrivilegeExecute}},
+		{pgmo.SecurableType, []pgmo.Privilege{pgmo.PrivilegeUsage}},
+		{pgmo.SecurableDomain, []pgmo.Privilege{pgmo.PrivilegeUsage}},
+		{pgmo.SecurableLanguage, []pgmo.Privilege{pgmo.PrivilegeUsage}},
+		{pgmo.SecurableDatabase, []pgmo.Privilege{pgmo.PrivilegeConnect, pgmo.PrivilegeTemporary}},
+		{pgmo.SecurableSchema, nil},
+		{pgmo.SecurableTable, nil},
+		{pgmo.SecurableSequence, nil},
+		{pgmo.SecurableTablespace, nil},
+	} {
+		if got := c.kind.PublicDefaults(); !slices.Equal(got, c.want) {
+			t.Errorf("%s: %v, want %v", c.kind, got, c.want)
+		}
+	}
+	got := pgmo.SecurableFunction.PublicDefaults()
+	got[0] = "x"
+	if pgmo.SecurableFunction.PublicDefaults()[0] != pgmo.PrivilegeExecute {
+		t.Error("the returned slice aliases pgmo's")
+	}
+}

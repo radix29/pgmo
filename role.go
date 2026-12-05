@@ -38,6 +38,10 @@ const firstNormalObjectID = 16384
 // initdb creates (named after the operating system user, or initdb -U).
 const bootstrapSuperuserID = 10
 
+// databaseOwnerRoleID is ROLE_PG_DATABASE_OWNER, pg_database_owner's OID
+// (6171 in pg_authid.dat, checked on 15 and 18).
+const databaseOwnerRoleID = 6171
+
 // predefinedRoleCondition is the SQL form of Role.IsPredefined over the role
 // row r: an OID initdb assigned, other than the bootstrap superuser's.
 const predefinedRoleCondition = "(r.oid < 16384 AND r.oid <> 10)"
@@ -148,6 +152,13 @@ func (r *Role) IsPredefined() bool {
 // superuser's grants are recorded as made by it. Derived from OID, so false
 // on a RoleRef.
 func (r *Role) IsBootstrapSuperuser() bool { return r.OID == bootstrapSuperuserID }
+
+// IsDatabaseOwnerRole reports pg_database_owner: in each database its one
+// implicit member is the database's owner, and the server refuses it any
+// explicit member — no GRANT of it, no CREATE ROLE … IN ROLE it (0A000's
+// "cannot have explicit members", checked on 15 and 18). Derived from OID,
+// so false on a RoleRef.
+func (r *Role) IsDatabaseOwnerRole() bool { return r.OID == databaseOwnerRoleID }
 
 // PasswordExpired reports whether ValidUntil is set and before now: the
 // password no longer logs the role in.

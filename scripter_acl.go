@@ -42,16 +42,7 @@ func aclDefaultOf(kind SecurableKind, v ServerVersion) aclDefault {
 		}
 		owner = append(owner, p)
 	}
-	var public []Privilege
-	switch kind {
-	case SecurableFunction, SecurableProcedure, SecurableRoutine:
-		public = executePrivilege
-	case SecurableType, SecurableDomain, SecurableLanguage:
-		public = usagePrivilege
-	case SecurableDatabase:
-		public = []Privilege{PrivilegeConnect, PrivilegeTemporary}
-	}
-	return aclDefault{owner: owner, public: public}
+	return aclDefault{owner: owner, public: kind.PublicDefaults()}
 }
 
 // aclHeld is one grantee's privileges, each with its grant option.

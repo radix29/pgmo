@@ -292,3 +292,16 @@ func TestRolePredefined(t *testing.T) {
 		}
 	}
 }
+
+// IsDatabaseOwnerRole is pg_database_owner's OID alone (6171 on 15 and 18):
+// not another predefined role, not a role a CREATE ROLE made, not a RoleRef.
+func TestRoleIsDatabaseOwnerRole(t *testing.T) {
+	for _, c := range []struct {
+		oid  pgmo.OID
+		want bool
+	}{{6171, true}, {3373, false}, {10, false}, {16384, false}, {0, false}} {
+		if got := (&pgmo.Role{OID: c.oid}).IsDatabaseOwnerRole(); got != c.want {
+			t.Errorf("OID %d: %v, want %v", c.oid, got, c.want)
+		}
+	}
+}
