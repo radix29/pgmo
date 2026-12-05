@@ -407,7 +407,10 @@ func TestLiveTables(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i := range kids {
-		kids[i].OID = 0
+		if kids[i].Owner != part.Owner {
+			t.Errorf("Children(part)[%d].Owner = %q, want the parent's %q", i, kids[i].Owner, part.Owner)
+		}
+		kids[i].OID, kids[i].Owner = 0, ""
 	}
 	wantKids := []ChildTable{
 		{ObjectName: ObjectName{"app", "part_2026"}, Kind: RelationTable, PartitionBound: "FOR VALUES FROM ('2026-01-01') TO ('2027-01-01')"},

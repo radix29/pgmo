@@ -141,6 +141,7 @@ func TestLiveObjectWrites(t *testing.T) {
 	l.extensions()
 	l.comments()
 	l.transaction()
+	l.moreDrops()
 	l.drops()
 }
 
@@ -883,6 +884,97 @@ func (l *liveObjectWrites) transaction() {
 
 // drops: a schema with objects in it is refused without CASCADE and dropped
 // with it.
+// moreDrops drives the drops, renames and moves added for pgMS's Delete,
+// Rename and Move to Schema (P8.7a): aggregates (no arguments, ordered-set),
+// statistics objects, rules, foreign data wrappers and foreign tables.
+// Each dependent case is refused without CASCADE and done with it.
+func (l *liveObjectWrites) moreDrops() {
+	t, d, ctx := l.t, l.d, l.ctx
+	exists := func(query string, args ...any) bool {
+		t.Helper()
+		return l.scalar("SELECT EXISTS ("+query+")::text", args...) == "true"
+	}
+	l.exec(`CREATE TABLE other.md (a integer, b integer)`)
+	l.exec(`CREATE AGGREGATE other.md_cnt(*) (sfunc = int8inc, stype = int8, initcond = '0')`)
+	l.exec(`CREATE AGGREGATE other.md_pct(double precision ORDER BY double precision) (sfunc = ordered_set_transition,
+		stype = internal, finalfunc = percentile_disc_final, finalfunc_extra)`)
+	l.exec(`CREATE VIEW other.md_v AS SELECT other.md_cnt(*) AS n FROM other.md`)
+
+	aggs, err := d.Aggregates(ctx, ObjectFilter{Schema: []TextCriterion{{Op: TextEquals, Value: "other"}}})
+	l.ok("list aggregates", err)
+	var cnt, pct *Aggregate
+	for _, a := range aggs {
+		switch a.Name {
+		case "md_cnt":
+			cnt = a
+		case "md_pct":
+			pct = a
+		}
+	}
+	if cnt == nil || pct == nil {
+		t.Fatalf("aggregates read %+v, want md_cnt and md_pct", aggs)
+	}
+	if got := l.scripted(func(ctx context.Context) error { return cnt.Drop(ctx, DropOptions{}) }); got != `DROP AGGREGATE other.md_cnt(*)` {
+		t.Errorf("scripted aggregate drop = %s", got)
+	}
+	l.ok("rename ordered-set aggregate", pct.Rename(ctx, "md_pct2"))
+	l.ok("move ordered-set aggregate", pct.SetSchema(ctx, liveObjSchema))
+	if !exists(`SELECT 1 FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+		WHERE n.nspname = $1 AND p.proname = 'md_pct2'`, liveObjSchema) || pct.Name != "md_pct2" || pct.Schema != liveObjSchema {
+		t.Errorf("ordered-set aggregate after rename and move: %+v", pct.RoutineIdentity)
+	}
+	l.ok("drop ordered-set aggregate", pct.Drop(ctx, DropOptions{}))
+	l.wantCode("drop an aggregate a view uses", cnt.Drop(ctx, DropOptions{}), "2BP01")
+	l.ok("drop aggregate cascade", cnt.Drop(ctx, DropOptions{Cascade: true}))
+	if exists(`SELECT 1 FROM pg_catalog.pg_class WHERE relname = 'md_v'`) {
+		t.Error("CASCADE left the view over the aggregate")
+	}
+
+	l.exec(`CREATE STATISTICS other.md_st ON a, b FROM other.md`)
+	st, err := d.StatisticsObjectByName(ctx, "other", "md_st")
+	l.ok("read statistics object", err)
+	l.ok("rename statistics object", st.Rename(ctx, `Md "St"`))
+	l.ok("move statistics object", st.SetSchema(ctx, liveObjSchema))
+	if _, err := d.StatisticsObjectByName(ctx, liveObjSchema, `Md "St"`); err != nil {
+		t.Errorf("statistics object after rename and move: %v", err)
+	}
+	l.ok("drop statistics object", st.Drop(ctx, DropOptions{}))
+
+	l.exec(`CREATE VIEW other.md_rv AS SELECT a FROM other.md`)
+	l.exec(`CREATE RULE md_r AS ON INSERT TO other.md_rv DO INSTEAD NOTHING`)
+	r := d.RuleRef("other", "md_rv", "md_r")
+	l.ok("rename rule", r.Rename(ctx, `R "u"`))
+	if _, err := d.RuleByName(ctx, "other", "md_rv", `R "u"`); err != nil || r.Name != `R "u"` {
+		t.Errorf("rule after rename: %v, %+v", err, r)
+	}
+	l.ok("drop rule", r.Drop(ctx, DropOptions{}))
+	l.wantCode("drop a view's _RETURN rule", d.RuleRef("other", "md_rv", "_RETURN").Drop(ctx, DropOptions{}), "2BP01")
+
+	l.exec(`CREATE FOREIGN DATA WRAPPER md_w`)
+	l.exec(`CREATE SERVER md_sv FOREIGN DATA WRAPPER md_w`)
+	l.exec(`CREATE FOREIGN TABLE other.md_ft (a integer) SERVER md_sv`)
+	l.exec(`CREATE VIEW other.md_fv AS SELECT a FROM other.md_ft`)
+	ft := d.ForeignTableRef("other", "md_ft")
+	l.ok("rename foreign table", ft.Rename(ctx, `Md "Ft"`))
+	l.ok("move foreign table", ft.SetSchema(ctx, liveObjSchema))
+	if _, err := d.ForeignTableByName(ctx, liveObjSchema, `Md "Ft"`); err != nil {
+		t.Errorf("foreign table after rename and move: %v", err)
+	}
+	l.wantCode("drop a foreign table a view uses", ft.Drop(ctx, DropOptions{}), "2BP01")
+	l.ok("drop foreign table cascade", ft.Drop(ctx, DropOptions{Cascade: true}))
+	w := d.ForeignDataWrapperRef("md_w")
+	l.ok("rename wrapper", w.Rename(ctx, `Md "W"`))
+	if _, err := d.ForeignDataWrapperByName(ctx, `Md "W"`); err != nil || w.Name != `Md "W"` {
+		t.Errorf("wrapper after rename: %v, %+v", err, w)
+	}
+	l.wantCode("drop a wrapper with a server", w.Drop(ctx, DropOptions{}), "2BP01")
+	l.ok("drop wrapper cascade", w.Drop(ctx, DropOptions{Cascade: true}))
+	if exists(`SELECT 1 FROM pg_catalog.pg_foreign_server WHERE srvname = 'md_sv'`) {
+		t.Error("CASCADE left the wrapper's server")
+	}
+	l.exec(`DROP TABLE other.md CASCADE`)
+}
+
 func (l *liveObjectWrites) drops() {
 	sc := l.d.SchemaRef(liveObjSchema)
 	l.wantCode("drop a schema that is not empty", sc.Drop(l.ctx, DropOptions{}), "2BP01")

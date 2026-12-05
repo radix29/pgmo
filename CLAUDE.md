@@ -104,6 +104,10 @@ Module `github.com/radix29/pgmo`, MIT.
   `Securable()`) and `AlterDefaultPrivileges` in `privilege_write.go`;
   `SetRowSecurity`, `SetForceRowSecurity`, `CreatePolicy` and the policy
   writes in `policy_write.go`, `PolicyByName`/`PolicyRef` in `policy.go`;
+  the drops, renames and moves pgMS's Delete/Rename/Move need (P8.7a) —
+  `Aggregate.Drop`/`Rename`/`SetSchema` in `routine_write.go`,
+  `statistics_write.go`, `rule_write.go`, `foreign_data_write.go`
+  (wrappers, foreign tables), `ChildTable.Owner`;
   P4.14 — `ObjectAddress`, `Dependency`, `Database.Dependencies`/
   `Dependents` and `Server.Dependencies`/`Dependents`/`DependentDatabases`
   in `dependency.go`, every handle's `Address()` in `object_address.go`,

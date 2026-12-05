@@ -38,7 +38,7 @@ var (
 		pgtype.TextArrayOID, pgtype.TextOID, pgtype.TextOID, pgtype.TextOID}
 	policyTypes = []uint32{pgtype.OIDOID, pgtype.TextOID, pgtype.TextOID, pgtype.TextOID, pgtype.TextOID, pgtype.BoolOID, pgtype.TextArrayOID,
 		pgtype.TextOID, pgtype.TextOID, pgtype.TextOID}
-	childTypes = []uint32{pgtype.OIDOID, pgtype.TextOID, pgtype.TextOID, pgtype.TextOID, pgtype.TextOID, pgtype.BoolOID}
+	childTypes = []uint32{pgtype.OIDOID, pgtype.TextOID, pgtype.TextOID, pgtype.TextOID, pgtype.TextOID, pgtype.TextOID, pgtype.BoolOID}
 	sizeTypes  = []uint32{pgtype.Int8OID, pgtype.Int8OID, pgtype.Int8OID}
 )
 
@@ -442,8 +442,8 @@ func TestTablePolicies(t *testing.T) {
 func TestTableChildrenAndSize(t *testing.T) {
 	_, _, tb := loadedTable(t, map[string]pgmotest.Responder{
 		"FROM pg_catalog.pg_inherits i": rowsOf(childTypes,
-			[]any{uint32(80001), "app", "p1", "f", "DEFAULT", true},
-			[]any{uint32(80002), "Other", "kid 2", "r", "", false}),
+			[]any{uint32(80001), "app", "p1", "f", "o'wner", "DEFAULT", true},
+			[]any{uint32(80002), "Other", "kid 2", "r", "app", "", false}),
 		"pg_catalog.pg_table_size(c.oid)": rowsOf(sizeTypes, []any{int64(8192), int64(16384), int64(24576)}),
 	})
 	cs, err := tb.Children(t.Context())
@@ -451,8 +451,8 @@ func TestTableChildrenAndSize(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []pgmo.ChildTable{
-		{OID: 80001, ObjectName: pgmo.ObjectName{Schema: "app", Name: "p1"}, Kind: pgmo.RelationForeignTable, PartitionBound: "DEFAULT", DetachPending: true},
-		{OID: 80002, ObjectName: pgmo.ObjectName{Schema: "Other", Name: "kid 2"}, Kind: pgmo.RelationTable},
+		{OID: 80001, ObjectName: pgmo.ObjectName{Schema: "app", Name: "p1"}, Kind: pgmo.RelationForeignTable, Owner: "o'wner", PartitionBound: "DEFAULT", DetachPending: true},
+		{OID: 80002, ObjectName: pgmo.ObjectName{Schema: "Other", Name: "kid 2"}, Kind: pgmo.RelationTable, Owner: "app"},
 	}
 	if !reflect.DeepEqual(cs, want) || !cs[0].IsDefaultPartition() || cs[1].IsDefaultPartition() {
 		t.Errorf("Children = %+v, want %+v", cs, want)

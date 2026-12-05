@@ -87,6 +87,11 @@ func scriptChanges(s *pgmo.Server) map[string]scriptChange {
 	tr := d.TriggerRef("app", "t", "tr")
 	ty := d.TypeRef("app", "ty")
 	v := d.ViewRef("app", "v")
+	agg := d.AggregateRef("app", "a", []string{"integer"})
+	stx := d.StatisticsObjectRef("app", "st")
+	rule := d.RuleRef("app", "v", "r")
+	fdw := d.ForeignDataWrapperRef("w")
+	ft := d.ForeignTableRef("app", "ft")
 
 	// State a write clears or edits in place, so its mirroring would show:
 	// on a bare Ref handle a reset leaves nil as nil.
@@ -286,6 +291,27 @@ func scriptChanges(s *pgmo.Server) map[string]scriptChange {
 		}},
 		"MaterializedView.ResetIndexOptions":  {mv, func(ctx context.Context) error { return mv.ResetIndexOptions(ctx, "i", "fillfactor") }},
 		"MaterializedView.SetIndexTablespace": {mv, func(ctx context.Context) error { return mv.SetIndexTablespace(ctx, "i", "ts") }},
+
+		// Aggregate
+		"Aggregate.Drop":      {agg, func(ctx context.Context) error { return agg.Drop(ctx, drop) }},
+		"Aggregate.Rename":    {agg, func(ctx context.Context) error { return agg.Rename(ctx, "a2") }},
+		"Aggregate.SetSchema": {agg, func(ctx context.Context) error { return agg.SetSchema(ctx, "other") }},
+
+		// Statistics object
+		"StatisticsObject.Drop":      {stx, func(ctx context.Context) error { return stx.Drop(ctx, drop) }},
+		"StatisticsObject.Rename":    {stx, func(ctx context.Context) error { return stx.Rename(ctx, "st2") }},
+		"StatisticsObject.SetSchema": {stx, func(ctx context.Context) error { return stx.SetSchema(ctx, "other") }},
+
+		// Rule
+		"Rule.Drop":   {rule, func(ctx context.Context) error { return rule.Drop(ctx, drop) }},
+		"Rule.Rename": {rule, func(ctx context.Context) error { return rule.Rename(ctx, "r2") }},
+
+		// Foreign data wrapper and foreign table
+		"ForeignDataWrapper.Drop":   {fdw, func(ctx context.Context) error { return fdw.Drop(ctx, drop) }},
+		"ForeignDataWrapper.Rename": {fdw, func(ctx context.Context) error { return fdw.Rename(ctx, "w2") }},
+		"ForeignTable.Drop":         {ft, func(ctx context.Context) error { return ft.Drop(ctx, drop) }},
+		"ForeignTable.Rename":       {ft, func(ctx context.Context) error { return ft.Rename(ctx, "ft2") }},
+		"ForeignTable.SetSchema":    {ft, func(ctx context.Context) error { return ft.SetSchema(ctx, "other") }},
 
 		// Policy
 		"Policy.Alter": {pol, func(ctx context.Context) error {

@@ -385,6 +385,10 @@ type ChildTable struct {
 	// or child).
 	Kind RelationKind
 
+	// Owner is the owning role's name (relowner): a partition's may differ
+	// from its parent's.
+	Owner string
+
 	// PartitionBound is a partition's bound ("FOR VALUES …", "DEFAULT"),
 	// empty for an inheritance child.
 	PartitionBound string
@@ -400,7 +404,8 @@ func (c ChildTable) IsDefaultPartition() bool { return c.PartitionBound == "DEFA
 
 // childTablesQuery reads the relations inheriting directly from $1.
 const childTablesQuery = `SELECT c.oid, n.nspname::pg_catalog.text, c.relname::pg_catalog.text,
-	c.relkind::pg_catalog.text, COALESCE(pg_catalog.pg_get_expr(c.relpartbound, c.oid), ''), i.inhdetachpending
+	c.relkind::pg_catalog.text, pg_catalog.pg_get_userbyid(c.relowner)::pg_catalog.text,
+	COALESCE(pg_catalog.pg_get_expr(c.relpartbound, c.oid), ''), i.inhdetachpending
 FROM pg_catalog.pg_inherits i
 JOIN pg_catalog.pg_class c ON c.oid = i.inhrelid
 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
@@ -422,7 +427,7 @@ func (t *Table) Children(ctx context.Context) ([]ChildTable, error) {
 	return scanRows(ctx, q, "list children of table "+t.QualifiedName(), func(scan func(...any) error) (ChildTable, error) {
 		var c ChildTable
 		var kind string
-		err := scan(&c.OID, &c.Schema, &c.Name, &kind, &c.PartitionBound, &c.DetachPending)
+		err := scan(&c.OID, &c.Schema, &c.Name, &kind, &c.Owner, &c.PartitionBound, &c.DetachPending)
 		c.Kind = RelationKind(kind)
 		return c, err
 	}, childTablesQuery, t.OID)

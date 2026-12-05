@@ -398,6 +398,66 @@ func TestScriptObjectWrites(t *testing.T) {
 		{"extension set schema", func(ctx context.Context) error { return d.ExtensionRef("citext").SetSchema(ctx, "user") },
 			`ALTER EXTENSION citext SET SCHEMA "user"`},
 		{"extension comment", func(ctx context.Context) error { return ext.SetComment(ctx, `a\b`) }, `COMMENT ON EXTENSION "E""x" IS E'a\\b'`},
+
+		// Aggregates: a signature's types, "(*)" for none, an ordered-set
+		// one's direct and aggregated types as one list.
+		{"aggregate drop", func(ctx context.Context) error {
+			return d.AggregateRef(`My "S"`, "user", []string{"integer", `"My S".mood[]`}).Drop(ctx, pgmo.DropOptions{})
+		}, `DROP AGGREGATE "My ""S"""."user"(integer, "My S".mood[])`},
+		{"aggregate drop, no arguments", func(ctx context.Context) error {
+			return d.AggregateRef("app", "cnt", nil).Drop(ctx, pgmo.DropOptions{Cascade: true})
+		}, `DROP AGGREGATE app.cnt(*) CASCADE`},
+		{"aggregate rename", func(ctx context.Context) error {
+			return d.AggregateRef("app", "pct", []string{"double precision", "double precision"}).Rename(ctx, "user")
+		}, `ALTER AGGREGATE app.pct(double precision, double precision) RENAME TO "user"`},
+		{"aggregate set schema", func(ctx context.Context) error { return d.AggregateRef("app", "cnt", nil).SetSchema(ctx, `My "S"`) },
+			`ALTER AGGREGATE app.cnt(*) SET SCHEMA "My ""S"""`},
+
+		// Statistics objects
+		{"statistics drop", func(ctx context.Context) error {
+			return d.StatisticsObjectRef(`My "S"`, "user").Drop(ctx, pgmo.DropOptions{})
+		}, `DROP STATISTICS "My ""S"""."user"`},
+		{"statistics drop cascade", func(ctx context.Context) error {
+			return d.StatisticsObjectRef("app", "st").Drop(ctx, pgmo.DropOptions{Cascade: true})
+		}, `DROP STATISTICS app.st CASCADE`},
+		{"statistics rename", func(ctx context.Context) error { return d.StatisticsObjectRef("app", "st").Rename(ctx, `S"t`) },
+			`ALTER STATISTICS app.st RENAME TO "S""t"`},
+		{"statistics set schema", func(ctx context.Context) error { return d.StatisticsObjectRef("app", "st").SetSchema(ctx, "user") },
+			`ALTER STATISTICS app.st SET SCHEMA "user"`},
+
+		// Rules
+		{"rule drop", func(ctx context.Context) error {
+			return d.RuleRef(`My "S"`, "user", `R"u`).Drop(ctx, pgmo.DropOptions{})
+		},
+			`DROP RULE "R""u" ON "My ""S"""."user"`},
+		{"rule drop cascade", func(ctx context.Context) error {
+			return d.RuleRef("app", "v", "r").Drop(ctx, pgmo.DropOptions{Cascade: true})
+		},
+			`DROP RULE r ON app.v CASCADE`},
+		{"rule rename", func(ctx context.Context) error { return d.RuleRef("app", "v", "r").Rename(ctx, "user") },
+			`ALTER RULE r ON app.v RENAME TO "user"`},
+
+		// Foreign data wrappers and foreign tables
+		{"wrapper drop", func(ctx context.Context) error { return d.ForeignDataWrapperRef(`W"r`).Drop(ctx, pgmo.DropOptions{}) },
+			`DROP FOREIGN DATA WRAPPER "W""r"`},
+		{"wrapper drop cascade", func(ctx context.Context) error {
+			return d.ForeignDataWrapperRef("w").Drop(ctx, pgmo.DropOptions{Cascade: true})
+		},
+			`DROP FOREIGN DATA WRAPPER w CASCADE`},
+		{"wrapper rename", func(ctx context.Context) error { return d.ForeignDataWrapperRef("w").Rename(ctx, "user") },
+			`ALTER FOREIGN DATA WRAPPER w RENAME TO "user"`},
+		{"foreign table drop", func(ctx context.Context) error {
+			return d.ForeignTableRef(`My "S"`, "user").Drop(ctx, pgmo.DropOptions{})
+		},
+			`DROP FOREIGN TABLE "My ""S"""."user"`},
+		{"foreign table drop cascade", func(ctx context.Context) error {
+			return d.ForeignTableRef("app", "ft").Drop(ctx, pgmo.DropOptions{Cascade: true})
+		},
+			`DROP FOREIGN TABLE app.ft CASCADE`},
+		{"foreign table rename", func(ctx context.Context) error { return d.ForeignTableRef("app", "ft").Rename(ctx, "user") },
+			`ALTER FOREIGN TABLE app.ft RENAME TO "user"`},
+		{"foreign table set schema", func(ctx context.Context) error { return d.ForeignTableRef("app", "ft").SetSchema(ctx, `My "S"`) },
+			`ALTER FOREIGN TABLE app.ft SET SCHEMA "My ""S"""`},
 	})
 }
 

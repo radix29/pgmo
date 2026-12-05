@@ -608,3 +608,33 @@ func (p *Procedure) SetParameter(ctx context.Context, name string, values ...str
 func (p *Procedure) ResetParameter(ctx context.Context, name string) error {
 	return routineResetParameter(ctx, p.ddl, name)
 }
+
+// ddl is an aggregate's DDL form: its Signature after AGGREGATE,
+// or "ag(*)" for one taking no arguments, which AGGREGATE writes with a *
+// (identity.go). An ordered-set aggregate's flat list of direct and
+// aggregated types is a form AGGREGATE takes as well as its ORDER BY one.
+func (a *Aggregate) ddl(verb string) (ddlObject, error) {
+	o, err := routineDDL(a.db, "AGGREGATE", &a.RoutineIdentity, verb)
+	if err == nil && len(a.ArgumentTypeNames) == 0 {
+		o.name = a.QualifiedName() + "(*)"
+	}
+	return o, err
+}
+
+// Drop drops the aggregate by its signature (DROP AGGREGATE), with CASCADE
+// when opts.Cascade — which drops the views using it.
+func (a *Aggregate) Drop(ctx context.Context, opts DropOptions) error {
+	return dropObject(ctx, a.ddl, opts)
+}
+
+// Rename renames the aggregate (ALTER AGGREGATE … RENAME TO), mirrored onto
+// Name (not under WithScript).
+func (a *Aggregate) Rename(ctx context.Context, newName string) error {
+	return renameObject(ctx, a.ddl, newName, &a.Name)
+}
+
+// SetSchema moves the aggregate to schema (ALTER AGGREGATE … SET SCHEMA),
+// mirrored onto Schema (not under WithScript).
+func (a *Aggregate) SetSchema(ctx context.Context, schema string) error {
+	return moveObject(ctx, a.ddl, schema, &a.Schema)
+}

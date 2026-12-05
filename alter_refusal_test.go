@@ -44,6 +44,13 @@ func TestAlterRefusals(t *testing.T) {
 		"function no value":      func(ctx context.Context) error { return fn.SetParameter(ctx, "work_mem") },
 		"function no parameter":  func(ctx context.Context) error { return fn.ResetParameter(ctx, "") },
 		"procedure no parameter": func(ctx context.Context) error { return pr.SetParameter(ctx, "", "1") },
+		"aggregate no new name":  func(ctx context.Context) error { return d.AggregateRef("app", "a", nil).Rename(ctx, "") },
+		"statistics no name":     func(ctx context.Context) error { return d.StatisticsObjectRef("app", "").Drop(ctx, pgmo.DropOptions{}) },
+		"rule no name":           func(ctx context.Context) error { return d.RuleRef("app", "v", "").Drop(ctx, pgmo.DropOptions{}) },
+		"rule no relation":       func(ctx context.Context) error { return d.RuleRef("app", "", "r").Rename(ctx, "x") },
+		"wrapper no name":        func(ctx context.Context) error { return d.ForeignDataWrapperRef("").Drop(ctx, pgmo.DropOptions{}) },
+		"wrapper no new name":    func(ctx context.Context) error { return d.ForeignDataWrapperRef("w").Rename(ctx, "") },
+		"foreign table no name":  func(ctx context.Context) error { return d.ForeignTableRef("app", "").Drop(ctx, pgmo.DropOptions{}) },
 	}
 	for name, call := range cases {
 		t.Run(name, func(t *testing.T) {
