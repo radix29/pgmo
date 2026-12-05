@@ -17,25 +17,31 @@ import (
 // with every attribute and pg_monitor (whose members hold
 // pg_read_all_settings and pg_read_all_stats by nesting), one NOINHERIT
 // member of pg_signal_backend, which is a member without its privileges.
-// pg_maintain is defined from 17 on.
+// pg_maintain is defined from 17 on. Both are members of a third, group role:
+// the first WITH ADMIN OPTION and inheriting its privileges, the second not
+// inheriting them.
 func TestLiveCapabilities(t *testing.T) {
 	admin, ctx, done := liveDB(t)
 	t.Cleanup(done)
 	stamp := time.Now().UnixNano()
 	full := fmt.Sprintf("pgmo_live_cap_full_%d", stamp)
 	noinherit := fmt.Sprintf("pgmo_live_cap_noinh_%d", stamp)
+	group := fmt.Sprintf("pgmo_live_cap_group_%d", stamp)
 	for _, stmt := range []string{
 		"CREATE ROLE " + pgsql.QuoteIdent(full) + " NOLOGIN INHERIT CREATEDB CREATEROLE REPLICATION BYPASSRLS",
 		"GRANT pg_monitor TO " + pgsql.QuoteIdent(full),
 		"CREATE ROLE " + pgsql.QuoteIdent(noinherit) + " NOLOGIN NOINHERIT",
 		"GRANT pg_signal_backend TO " + pgsql.QuoteIdent(noinherit),
+		"CREATE ROLE " + pgsql.QuoteIdent(group) + " NOLOGIN",
+		"GRANT " + pgsql.QuoteIdent(group) + " TO " + pgsql.QuoteIdent(full) + " WITH ADMIN OPTION",
+		"GRANT " + pgsql.QuoteIdent(group) + " TO " + pgsql.QuoteIdent(noinherit),
 	} {
 		if _, err := admin.Exec(ctx, stmt); err != nil {
 			t.Fatalf("%s: %v", stmt, err)
 		}
 	}
 	t.Cleanup(func() {
-		for _, r := range []string{full, noinherit} {
+		for _, r := range []string{full, noinherit, group} {
 			if _, err := admin.Exec(context.Background(), "DROP ROLE IF EXISTS "+pgsql.QuoteIdent(r)); err != nil {
 				t.Errorf("drop role %s: %v", r, err)
 			}
@@ -100,6 +106,16 @@ func TestLiveCapabilities(t *testing.T) {
 		if !maps.Equal(c.PredefinedRoles, all) {
 			t.Errorf("PredefinedRoles = %v, want %v", c.PredefinedRoles, all)
 		}
+		for _, r := range []string{full, noinherit, group, c.Role} {
+			if _, ok := c.Roles[r]; !ok {
+				t.Errorf("Roles has no %s", r)
+			}
+		}
+		for name, a := range c.Roles {
+			if !a.Privileges || !a.Admin {
+				t.Errorf("superuser: Roles[%s] = %+v, want both", name, a)
+			}
+		}
 	})
 
 	t.Run("every attribute, pg_monitor", func(t *testing.T) {
@@ -110,6 +126,15 @@ func TestLiveCapabilities(t *testing.T) {
 		want := roles("pg_monitor", "pg_read_all_settings", "pg_read_all_stats")
 		if !maps.Equal(c.PredefinedRoles, want) {
 			t.Errorf("PredefinedRoles = %v, want %v", c.PredefinedRoles, want)
+		}
+		if a := c.Roles[group]; !a.Privileges || !a.Admin {
+			t.Errorf("Roles[group] = %+v, want privileges and admin", a)
+		}
+		if a := c.Roles[full]; !a.Privileges {
+			t.Errorf("Roles[self] = %+v, want privileges", a)
+		}
+		if a := c.Roles[noinherit]; a.Privileges || a.Admin {
+			t.Errorf("Roles[other] = %+v, want neither", a)
 		}
 	})
 
@@ -126,6 +151,12 @@ func TestLiveCapabilities(t *testing.T) {
 		}
 		if c.Defines("pg_maintain") != (s.Version() >= 170000) {
 			t.Errorf("pg_maintain defined = %v on %d", c.Defines("pg_maintain"), s.Version())
+		}
+		if a := c.Roles[group]; a.Privileges || a.Admin {
+			t.Errorf("Roles[group] = %+v, want neither: a member that does not inherit", a)
+		}
+		if a := c.Roles[noinherit]; !a.Privileges {
+			t.Errorf("Roles[self] = %+v, want privileges", a)
 		}
 	})
 }

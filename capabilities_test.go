@@ -15,9 +15,66 @@ import (
 )
 
 // capabilitiesRow is one answer to the capabilities read, in its SELECT
-// order: role, the five attributes, the defined roles, the held roles.
+// order: role, the five attributes, the defined roles, the held roles, then
+// the role names with their usage and admin answers (none here; see
+// withRoles).
 func capabilitiesRow(role string, super, createRole, createDB, repl, bypass bool, defined, held []string) []any {
-	return []any{role, super, createRole, createDB, repl, bypass, defined, held}
+	return []any{role, super, createRole, createDB, repl, bypass, defined, held, []string{}, []bool{}, []bool{}}
+}
+
+// withRoles is row with its three role arrays replaced.
+func withRoles(row []any, names []string, usage, admin []bool) []any {
+	out := slices.Clone(row)
+	out[8], out[9], out[10] = names, usage, admin
+	return out
+}
+
+// Each role's name lands with its own usage and admin answers, a role not
+// listed is unknown, and arrays of different lengths are refused rather than
+// misread.
+func TestCapabilitiesRoles(t *testing.T) {
+	f := pgmotest.New(t)
+	f.On("pg_has_role", pgmotest.Rows(withRoles(capabilitiesRow("app", false, true, false, false, false, []string{}, []string{}),
+		[]string{"app", "grp", "managed", "other"},
+		[]bool{true, true, false, false},
+		[]bool{false, false, true, false})))
+	c, err := f.Server().Capabilities(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]pgmo.RoleAccess{
+		"app": {Privileges: true}, "grp": {Privileges: true},
+		"managed": {Admin: true}, "other": {},
+	}
+	if !maps.Equal(c.Roles, want) {
+		t.Errorf("Roles = %v, want %v", c.Roles, want)
+	}
+	for name, a := range want {
+		if held, known := c.HoldsPrivilegesOf(name); held != a.Privileges || !known {
+			t.Errorf("HoldsPrivilegesOf(%q) = %v, %v", name, held, known)
+		}
+		if admin, known := c.AdminOf(name); admin != a.Admin || !known {
+			t.Errorf("AdminOf(%q) = %v, %v", name, admin, known)
+		}
+	}
+	if held, known := c.HoldsPrivilegesOf("new"); held || known {
+		t.Errorf("HoldsPrivilegesOf(new) = %v, %v; want unknown", held, known)
+	}
+	if admin, known := c.AdminOf("new"); admin || known {
+		t.Errorf("AdminOf(new) = %v, %v; want unknown", admin, known)
+	}
+
+	for _, tc := range []struct{ usage, admin []bool }{
+		{[]bool{true}, []bool{false, false}},
+		{[]bool{true, true}, []bool{false}},
+	} {
+		f = pgmotest.New(t)
+		f.On("pg_has_role", pgmotest.Rows(withRoles(capabilitiesRow("app", false, false, false, false, false, []string{}, []string{}),
+			[]string{"a", "b"}, tc.usage, tc.admin)))
+		if _, err := f.Server().Capabilities(t.Context()); err == nil {
+			t.Errorf("misaligned role arrays (%d usage, %d admin): no error", len(tc.usage), len(tc.admin))
+		}
+	}
 }
 
 // Every field is filled from its own column, a defined role not held reads
@@ -105,6 +162,12 @@ func TestCapabilitiesNilSafe(t *testing.T) {
 	for _, c := range []*pgmo.Capabilities{nil, {}} {
 		if c.Probed() || c.IsSuperuser() || c.InRole("pg_monitor") || c.Defines("pg_monitor") {
 			t.Errorf("%#v answers as probed", c)
+		}
+		if _, known := c.HoldsPrivilegesOf("r"); known {
+			t.Errorf("%#v: HoldsPrivilegesOf known", c)
+		}
+		if _, known := c.AdminOf("r"); known {
+			t.Errorf("%#v: AdminOf known", c)
 		}
 	}
 }

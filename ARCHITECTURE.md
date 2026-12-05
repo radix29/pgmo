@@ -936,6 +936,17 @@ reduced to what PostgreSQL checks at the cluster scope, and its
   pg18). A superuser reads true for every role, as the server answers. A role
   the server does not define (`pg_maintain` before 17) has no key
   (`Defines`), found by the catalog rather than a version gate.
+- **`Roles`** (pgms P8.6) maps *every* role defined at the probe to a
+  `RoleAccess`: `Privileges` is `pg_has_role(current_user, r, 'USAGE')` —
+  ownership, since ALTER/DROP/COMMENT/GRANT on an object need its owner's
+  privileges, inherited (a `NOINHERIT` member is refused "must be owner",
+  checked on pg15 and pg18) — and `Admin` is `pg_has_role(…, 'MEMBER WITH
+  ADMIN OPTION')`: GRANT/REVOKE of the role, and from 16 the other half,
+  with `CREATEROLE`, of ALTER ROLE, COMMENT ON ROLE and ALTER ROLE … SET.
+  Three arrays aggregated in one scan of `pg_roles` (a `LATERAL`), so they
+  line up; arrays of different lengths are refused. `HoldsPrivilegesOf`
+  and `AdminOf` report a role missing from the map (created since) as
+  unknown.
 - **Fail open.** No three-way `CapabilityState`: every answer here is a
   boolean the server gives without NULLs. `Probed()` is false for a nil or
   zero value, where every accessor reads false — a gate checks `Probed`
@@ -963,7 +974,8 @@ reduced to what PostgreSQL checks at the cluster scope, and its
 
 Tests: `capabilities_test.go` (pgmotest: every field from its own column,
 `$1` is `ProbedPredefinedRoles`, nil-safety, the error prefixed once, the
-read joins the transaction, no row is `pgx.ErrNoRows`); 13 mutations, all
+read joins the transaction, no row is `pgx.ErrNoRows`, each role's two
+answers, unknown roles, misaligned arrays refused); 13 mutations, all
 caught. `TestLiveCapabilities`: the superuser, a role with every attribute
 in `pg_monitor` (holds `pg_read_all_settings`/`pg_read_all_stats` by
 nesting), a `NOINHERIT` member of `pg_signal_backend` (defined, not held),

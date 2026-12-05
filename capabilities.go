@@ -59,6 +59,28 @@ type Capabilities struct {
 	// false: that is what the server checks. A name the server does not
 	// define has no key. Read it through InRole.
 	PredefinedRoles map[string]bool
+
+	// Roles maps every role the server defined at the probe to what the
+	// role may do with it. A role created since has no key: read it through
+	// HoldsPrivilegesOf and AdminOf, which report it unknown.
+	Roles map[string]RoleAccess
+}
+
+// RoleAccess is what the connected role may do with one other role.
+type RoleAccess struct {
+	// Privileges is pg_has_role(current_user, role, 'USAGE'): the role holds
+	// that role's privileges, itself included — which is what the server
+	// checks for ownership: ALTER, DROP, COMMENT and GRANT on an object
+	// need the privileges of its owner. A NOINHERIT member (or a grant WITH
+	// INHERIT FALSE) does not hold them until it SETs ROLE, and reads false.
+	Privileges bool
+
+	// Admin is pg_has_role(current_user, role, 'MEMBER WITH ADMIN OPTION'):
+	// the role may grant that role to others and revoke it. From
+	// PostgreSQL 16 it is also half of what ALTER ROLE, COMMENT ON ROLE and
+	// ALTER ROLE … SET need on another role, CREATEROLE the other half;
+	// before 16 CREATEROLE alone sufficed for every non-superuser role.
+	Admin bool
 }
 
 // Probed reports whether these capabilities came from a server that
@@ -90,17 +112,45 @@ func (c *Capabilities) Defines(name string) bool {
 	return ok
 }
 
+// HoldsPrivilegesOf reports whether the role holds the privileges of the
+// named role (RoleAccess.Privileges). known is false when nothing was
+// probed or the role was not defined at the probe (one created since).
+func (c *Capabilities) HoldsPrivilegesOf(role string) (held, known bool) {
+	if c == nil {
+		return false, false
+	}
+	a, ok := c.Roles[role]
+	return a.Privileges, ok
+}
+
+// AdminOf reports whether the role holds ADMIN OPTION on the named role
+// (RoleAccess.Admin), with known as in HoldsPrivilegesOf.
+func (c *Capabilities) AdminOf(role string) (admin, known bool) {
+	if c == nil {
+		return false, false
+	}
+	a, ok := c.Roles[role]
+	return a.Admin, ok
+}
+
 // capabilitiesQuery reads current_user's attributes, the probed predefined
 // roles the server defines ($1) and those whose privileges current_user
-// holds. One row; pg_roles, since pg_authid is readable by superusers only.
-// The arrays are text[] so they scan into []string.
+// holds, and every role's name with what current_user may do with it — three
+// arrays aggregated in one scan, so their elements line up. One row;
+// pg_roles, since pg_authid is readable by superusers only. The name arrays
+// are text[] so they scan into []string.
 const capabilitiesQuery = `SELECT r.rolname::pg_catalog.text, r.rolsuper, r.rolcreaterole, r.rolcreatedb, r.rolreplication, r.rolbypassrls,
 	ARRAY(SELECT p.rolname::pg_catalog.text FROM pg_catalog.pg_roles p
 		WHERE p.rolname::pg_catalog.text = ANY ($1::pg_catalog.text[]) ORDER BY 1),
 	ARRAY(SELECT p.rolname::pg_catalog.text FROM pg_catalog.pg_roles p
 		WHERE p.rolname::pg_catalog.text = ANY ($1::pg_catalog.text[])
-		AND pg_catalog.pg_has_role(r.oid, p.oid, 'USAGE') ORDER BY 1)
+		AND pg_catalog.pg_has_role(r.oid, p.oid, 'USAGE') ORDER BY 1),
+	a.names, a.usage, a.admin
 FROM pg_catalog.pg_roles r
+CROSS JOIN LATERAL (SELECT pg_catalog.array_agg(p.rolname::pg_catalog.text ORDER BY p.oid) AS names,
+		pg_catalog.array_agg(pg_catalog.pg_has_role(r.oid, p.oid, 'USAGE') ORDER BY p.oid) AS usage,
+		pg_catalog.array_agg(pg_catalog.pg_has_role(r.oid, p.oid, 'MEMBER WITH ADMIN OPTION') ORDER BY p.oid) AS admin
+	FROM pg_catalog.pg_roles p) a
 WHERE r.rolname = current_user`
 
 // Capabilities reads what the connected role may do at the cluster scope.
@@ -108,15 +158,24 @@ WHERE r.rolname = current_user`
 // ROLE there is honoured.
 func (s *Server) Capabilities(ctx context.Context) (*Capabilities, error) {
 	var c Capabilities
-	var defined, held []string
+	var defined, held, names []string
+	var usage, admin []bool
 	err := queryRowScan(ctx, s.on(ctx), capabilitiesQuery, []any{ProbedPredefinedRoles},
-		&c.Role, &c.Superuser, &c.CreateRole, &c.CreateDB, &c.Replication, &c.BypassRLS, &defined, &held)
+		&c.Role, &c.Superuser, &c.CreateRole, &c.CreateDB, &c.Replication, &c.BypassRLS, &defined, &held,
+		&names, &usage, &admin)
 	if err != nil {
 		return nil, fmt.Errorf("pgmo: read capabilities: %w", err)
+	}
+	if len(usage) != len(names) || len(admin) != len(names) {
+		return nil, fmt.Errorf("pgmo: read capabilities: role arrays of different lengths (%d names, %d usage, %d admin)", len(names), len(usage), len(admin))
 	}
 	c.PredefinedRoles = make(map[string]bool, len(defined))
 	for _, name := range defined {
 		c.PredefinedRoles[name] = slices.Contains(held, name)
+	}
+	c.Roles = make(map[string]RoleAccess, len(names))
+	for i, name := range names {
+		c.Roles[name] = RoleAccess{Privileges: usage[i], Admin: admin[i]}
 	}
 	return &c, nil
 }
