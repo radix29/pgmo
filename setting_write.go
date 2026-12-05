@@ -19,6 +19,7 @@ package pgmo
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/radix29/pgmo/pgsql"
 )
@@ -102,4 +103,77 @@ const reloadConfigurationStmt = `SELECT pg_catalog.pg_reload_conf()`
 // and it reports false.
 func (s *Server) ReloadConfiguration(ctx context.Context) (bool, error) {
 	return s.signalBackend(ctx, "reload the configuration", reloadConfigurationStmt)
+}
+
+// configLoadTimeQuery reads when this session last read the configuration
+// files: at its start (the postmaster's last load, inherited) or at the last
+// reload it took.
+const configLoadTimeQuery = `SELECT pg_catalog.pg_conf_load_time()`
+
+// ConfigLoadTime reads pg_conf_load_time(): when the session the read runs on
+// last read the configuration files — the postmaster's last load for a
+// session started since, or the moment the session took the last reload.
+// Sessions differ: each takes a reload when it next goes idle. ServerInfo's
+// ConfigLoadTime is the same value, read with the rest of Info.
+func (s *Server) ConfigLoadTime(ctx context.Context) (time.Time, error) {
+	var t time.Time
+	if err := queryRowScan(ctx, s.on(ctx), configLoadTimeQuery, nil, &t); err != nil {
+		return time.Time{}, fmt.Errorf("pgmo: read configuration load time: %w", err)
+	}
+	return t, nil
+}
+
+// configReloadPoll is how often ReloadConfigurationAndWait reads the load
+// time while it waits.
+const configReloadPoll = 20 * time.Millisecond
+
+// ReloadConfigurationAndWait is ReloadConfiguration, then waits up to
+// timeout for the reload to take effect: pg_reload_conf only signals the
+// postmaster, which reads the files and then signals every session, so a read
+// right after ReloadConfiguration can still see the old values (and no
+// PendingRestart). It reads ConfigLoadTime before the signal and polls it
+// until a session reports a later one — that session took the reload, or
+// started after the postmaster did, which signalled the others with it.
+//
+// It reports whether the reload was seen to take effect: false with no error
+// when timeout passed first (the signal was sent), or when the signal was
+// not (pg_reload_conf returned false). A ctx ending while it waits is an
+// error, the signal sent all the same. Under WithScript the reload is only
+// captured, nothing is read, and it reports false. The privileges are
+// ReloadConfiguration's.
+func (s *Server) ReloadConfigurationAndWait(ctx context.Context, timeout time.Duration) (bool, error) {
+	const op = "reload the configuration and wait"
+	if timeout < 0 {
+		return false, invalidf("pgmo: %s: the timeout %v is negative", op, timeout)
+	}
+	if Scripting(ctx) {
+		return s.ReloadConfiguration(ctx)
+	}
+	before, err := s.ConfigLoadTime(ctx)
+	if err != nil {
+		return false, err
+	}
+	sent, err := s.ReloadConfiguration(ctx)
+	if err != nil || !sent {
+		return false, err
+	}
+	deadline := time.Now().Add(timeout)
+	for {
+		now, err := s.ConfigLoadTime(ctx)
+		if err != nil {
+			return false, err
+		}
+		if now.After(before) {
+			return true, nil
+		}
+		wait := min(configReloadPoll, time.Until(deadline))
+		if wait <= 0 {
+			return false, nil
+		}
+		select {
+		case <-ctx.Done():
+			return false, fmt.Errorf("pgmo: %s: %w", op, ctx.Err())
+		case <-time.After(wait):
+		}
+	}
 }

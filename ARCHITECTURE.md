@@ -3113,6 +3113,17 @@ same columns on 15–18, and `has_parameter_privilege` is 15+.
   `Server.ReloadConfiguration` → `(bool, error)` (`pg_reload_conf()`
   through `signalBackend`, as `RotateLogFile`). Nothing is mirrored onto
   a `Setting`: `ALTER SYSTEM` changes the file, not the value in effect.
+- **A reload is not applied when `pg_reload_conf()` returns**: it signals
+  the postmaster, which reads the files and then signals every session; each
+  takes it before its next command. A read right after can still see the old
+  value and no `pending_restart` (seen from pgMS's Server Settings).
+  `Server.ConfigLoadTime(ctx)` reads `pg_conf_load_time()` — the session's
+  last load, or the postmaster's for one started since — and
+  `Server.ReloadConfigurationAndWait(ctx, timeout)` → `(bool, error)` reads
+  it, reloads, and polls it (20 ms) until a later one: true once seen,
+  false with no error at the timeout or when no signal was sent, an error
+  if ctx ends while waiting; under `WithScript` only the reload is captured,
+  nothing read.
 - **A cleared restart is not a reset**: the server re-evaluates
   `pending_restart` only for lines present in the files, so `ALTER SYSTEM
   RESET` of a postmaster parameter whose reload set the flag leaves it set
@@ -3121,15 +3132,19 @@ same columns on 15–18, and `has_parameter_privilege` is 15+.
 
 Tests: `setting_test.go` (every field, the pushed-down filter, the ASCII-
 only fold, `Values`, `FileSettings`), `script_setting_write_test.go` (each
-statement exact; refusals before sending, in a transaction too).
+statement exact; refusals before sending, in a transaction too),
+`setting_reload_test.go` (the wait: seen, timed out, not sent, ctx ended, a
+failing first read sending nothing, a negative timeout, scripted).
 `TestLiveSettings` on pg15–pg18: the reads against `pg_settings`; a plain
 role (no `data_directory`, `FileSettings` and reload refused, then
 `CanAlterSystem` after `GRANT ALTER SYSTEM ON PARAMETER`); a sighup
 parameter set, reloaded into effect from `postgresql.auto.conf`, reset and
-back; a postmaster one set, pending after the reload, cleared — each
+back; three rounds of set + `ReloadConfigurationAndWait`, each value read
+at once after the wait (pg15 and pg18 2026-12-05); a postmaster one set,
+pending after the reload, cleared — each
 restored, and skipped if the parameter is in `postgresql.auto.conf`
-already. `sweepSettings`; `Setting` is a swept type; `FileSettings`
-reflective (`sweepPrivileged` for the plain role).
+already. `sweepSettings`; `Setting` is a swept type; `FileSettings` and
+`ConfigLoadTime` reflective (`sweepPrivileged` for the plain role).
 
 ### Version sweep (`live_versionsweep_test.go`)
 

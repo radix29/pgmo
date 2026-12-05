@@ -109,6 +109,8 @@ var sweepNotReads = map[string]string{
 
 	// ALTER SYSTEM SET (setting_write.go, P6.8).
 	"Setting.AlterSystemSet": "ALTER SYSTEM SET",
+	// Its reads are ConfigLoadTime's, swept on its own.
+	"Server.ReloadConfigurationAndWait": "SELECT pg_reload_conf(), then polls pg_conf_load_time()",
 
 	// Signals (activity.go, P6.1).
 	"StatStatements.Reset":    "SELECT pg_stat_statements_reset(…)",
@@ -461,9 +463,10 @@ var sweepReaders = map[string]string{
 	"Database.export": "Database.CopyTo",
 
 	// Settings (P6.8): the listing, a by-name read and the files.
-	"Server.Settings":      "Server.Settings",
-	"Server.SettingByName": "Server.SettingByName",
-	"Server.FileSettings":  "Server.FileSettings",
+	"Server.Settings":       "Server.Settings",
+	"Server.SettingByName":  "Server.SettingByName",
+	"Server.FileSettings":   "Server.FileSettings",
+	"Server.ConfigLoadTime": "Server.ConfigLoadTime",
 }
 
 // sweepMustCall names every read the live sweep must reach, by hand or
@@ -723,10 +726,12 @@ var sweepMustCall = []string{
 	"Database.CopyQueryTo",
 
 	// Settings (P6.8): the listing and a by-name read by hand, the files
-	// reflectively (a superuser's only).
+	// and the configuration load time reflectively (the files a superuser's
+	// only).
 	"Server.Settings",
 	"Server.SettingByName",
 	"Server.FileSettings",
+	"Server.ConfigLoadTime",
 }
 
 // sweepPrivileged names the reads the server refuses a role without some

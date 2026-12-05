@@ -206,6 +206,52 @@ func TestLiveSettings(t *testing.T) {
 		waitFor(name, "back to "+before.Value, func(st *Setting) bool { return st.Value == before.Value && st.Source == before.Source })
 	})
 
+	// ReloadConfigurationAndWait returns once the reload has taken effect:
+	// the next read, on any of the pool's sessions, sees the value at once.
+	t.Run("reload and wait", func(t *testing.T) {
+		const name = "log_min_duration_statement"
+		if inAutoConf(name) {
+			t.Skipf("%s is in postgresql.auto.conf already; not touching it", name)
+		}
+		before, err := s.SettingByName(ctx, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		st := s.SettingRef(name)
+		t.Cleanup(func() {
+			if err := st.AlterSystemReset(context.Background()); err != nil {
+				t.Errorf("reset: %v", err)
+			}
+			if _, err := s.ReloadConfigurationAndWait(context.Background(), 5*time.Second); err != nil {
+				t.Errorf("reload: %v", err)
+			}
+		})
+		for i, v := range []string{"3600001", "3600002", "3600003"} {
+			if err := st.AlterSystemSet(ctx, v); err != nil {
+				t.Fatal(err)
+			}
+			if ok, err := s.ReloadConfigurationAndWait(ctx, 5*time.Second); err != nil || !ok {
+				t.Fatalf("round %d: ReloadConfigurationAndWait = %v, %v", i, ok, err)
+			}
+			got, err := s.SettingByName(ctx, name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Value != v {
+				t.Errorf("round %d: %s = %s right after the wait, want %s", i, name, got.Value, v)
+			}
+		}
+		if err := st.AlterSystemReset(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if ok, err := s.ReloadConfigurationAndWait(ctx, 5*time.Second); err != nil || !ok {
+			t.Fatalf("ReloadConfigurationAndWait = %v, %v", ok, err)
+		}
+		if got, err := s.SettingByName(ctx, name); err != nil || got.Value != before.Value {
+			t.Errorf("after the reset: %v, %v; want %s", got, err, before.Value)
+		}
+	})
+
 	// A parameter taking a restart: pending after the reload; written
 	// back to its running value and reloaded, no longer pending.
 	t.Run("pending restart", func(t *testing.T) {

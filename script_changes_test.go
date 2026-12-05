@@ -357,6 +357,10 @@ func scriptChanges(s *pgmo.Server) map[string]scriptChange {
 			_, err := s.ReloadConfiguration(ctx)
 			return err
 		}},
+		"Server.ReloadConfigurationAndWait": {nil, func(ctx context.Context) error {
+			_, err := s.ReloadConfigurationAndWait(ctx, time.Second)
+			return err
+		}},
 		"Server.AlterSystemResetAll": {nil, func(ctx context.Context) error { return s.AlterSystemResetAll(ctx) }},
 		"Setting.AlterSystemSet":     {setting, func(ctx context.Context) error { return setting.AlterSystemSet(ctx, "64MB") }},
 		"Setting.AlterSystemReset":   {setting, func(ctx context.Context) error { return setting.AlterSystemReset(ctx) }},

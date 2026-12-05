@@ -143,8 +143,8 @@ Module `github.com/radix29/pgmo`, MIT.
   `copy_value.go`, `copyIn`/`copyOut` in `statement.go`; P6.8's
   `Server.Settings`/`SettingByName`/`SettingRef`, `FileSettings` in
   `setting.go`, `Setting.AlterSystemSet`/`AlterSystemReset`,
-  `Server.AlterSystemResetAll`, `ReloadConfiguration` in
-  `setting_write.go`).
+  `Server.AlterSystemResetAll`, `ReloadConfiguration`,
+  `ReloadConfigurationAndWait`, `ConfigLoadTime` in `setting_write.go`).
   The plan for pgmo *and* pgMS is
   `~/go/pgms/docs/PLAN.md` (`docs/PLAN.md` here points to it); pgmo owns
   phases P1–P6 and shares P14–P16.
