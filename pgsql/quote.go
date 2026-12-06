@@ -1,6 +1,10 @@
 package pgsql
 
-import "strings"
+import (
+	"errors"
+	"fmt"
+	"strings"
+)
 
 // QuoteIdent returns name as PostgreSQL would read it as one identifier: bare
 // when it needs no quotes, otherwise wrapped in double quotes with every
@@ -117,6 +121,49 @@ func FoldIdent(s string) string {
 		}
 	}
 	return string(b)
+}
+
+// SplitIdentifiers splits s, identifiers separated by sep as a person types
+// them, into the stored names they mean, each folded as FoldIdent folds one:
+// `a, "B c"` with ',' is a and B c; `Sales."Q1"` with '.' is sales and Q1.
+// A sep inside quotes is part of the name. White space around an element is
+// dropped. It refuses, as the server's parse_ident does a qualified name, an
+// empty element (two seps in a row, a leading or trailing one, s blank), an
+// unterminated quote, and text beside a quoted element (`"a"b`). It neither
+// truncates a name over 63 bytes nor checks that a bare one is a valid
+// identifier: the server refuses what is not.
+func SplitIdentifiers(s string, sep byte) ([]string, error) {
+	var out []string
+	start, quoted := 0, false
+	for i := 0; i <= len(s); i++ {
+		if i < len(s) {
+			c := s[i]
+			if c == '"' {
+				quoted = !quoted
+				continue
+			}
+			if quoted || c != sep {
+				continue
+			}
+		} else if quoted {
+			return nil, errors.New("unterminated quoted identifier")
+		}
+		part := strings.Trim(s[start:i], " \t\n\r\v\f")
+		switch {
+		case part == "":
+			return nil, errors.New("empty name in the list")
+		case strings.Contains(part, `"`) && (len(part) < 2 || part[0] != '"' || part[len(part)-1] != '"' ||
+			strings.Contains(strings.ReplaceAll(part[1:len(part)-1], `""`, ""), `"`)):
+			return nil, fmt.Errorf("text beside a quoted name in %s", part)
+		}
+		name := FoldIdent(part)
+		if name == "" {
+			return nil, errors.New("a zero-length quoted name")
+		}
+		out = append(out, name)
+		start = i + 1
+	}
+	return out, nil
 }
 
 // QuoteLiteral renders s as a PostgreSQL string literal, safe to embed in

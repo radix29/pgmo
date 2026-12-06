@@ -4,6 +4,7 @@ package pgmo
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -37,6 +38,28 @@ func TestLiveFoldIdentMatchesServer(t *testing.T) {
 		}
 		if got := pgsql.FoldIdent(in); got != parts[0] {
 			t.Errorf("FoldIdent(%q) = %q, server parse_ident = %q", in, got, parts[0])
+		}
+	}
+}
+
+// TestLiveSplitIdentifiersMatchesServer pins pgsql.SplitIdentifiers with '.'
+// to the server's parse_ident on qualified names: the same parts, and a
+// refusal where the server refuses.
+func TestLiveSplitIdentifiersMatchesServer(t *testing.T) {
+	pool, ctx, done := liveDB(t)
+	defer done()
+	for _, in := range []string{
+		"a", `Sales."Q1"`, ` A . "B c" `, `"a.b".c`, `"a""b".x.Y`, "ÄbC.d",
+		"", "a.", ".a", "a..b", `"a`, `"a"b`, `b"a"`, `"a"x"b"`, `""`, "a .  ",
+	} {
+		var parts []string
+		serr := pool.QueryRow(ctx, "SELECT pg_catalog.parse_ident($1)", in).Scan(&parts)
+		got, err := pgsql.SplitIdentifiers(in, '.')
+		switch {
+		case (serr == nil) != (err == nil):
+			t.Errorf("SplitIdentifiers(%q) = %q, %v; parse_ident = %q, %v", in, got, err, parts, serr)
+		case err == nil && !slices.Equal(got, parts):
+			t.Errorf("SplitIdentifiers(%q) = %q, parse_ident = %q", in, got, parts)
 		}
 	}
 }

@@ -2100,6 +2100,14 @@ func sweepStatistics(sw *sweep, db *Database) {
 		}
 		return err
 	})
+	sw.call("Database.UsedNames(scratch)", func(ctx context.Context) error {
+		names, err := db.UsedNames(ctx)
+		if err == nil && (!slices.Contains(names, UsedName{Schema: "app", Name: "parent"}) ||
+			!slices.Contains(names, UsedName{Schema: "app", Name: "parent", Type: true})) {
+			err = fmt.Errorf("%+v: want app.parent as a relation and as a type", names)
+		}
+		return err
+	})
 	sw.call("Database.TupleCounts(scratch)", func(ctx context.Context) error {
 		c, err := db.TupleCounts(ctx)
 		if err == nil && (c.Live < 0 || c.Dead < 0) {

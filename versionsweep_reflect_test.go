@@ -348,6 +348,7 @@ var sweepReaders = map[string]string{
 	"Table.Children":                  "Table.Children",
 	"Table.Size":                      "Table.Size",
 	"Database.TableSizes":             "Database.TableSizes",
+	"Database.UsedNames":              "Database.UsedNames",
 
 	"Database.Views":                  "Database.Views",
 	"Database.ViewByName":             "Database.ViewByName",
@@ -531,6 +532,7 @@ var sweepMustCall = []string{
 	"Table.Children",
 	"Table.Size",
 	"Database.TableSizes",
+	"Database.UsedNames",
 
 	// Rules and extended statistics objects (P5.2): a table's and a
 	// view's rules, a table's and a materialized view's statistics objects

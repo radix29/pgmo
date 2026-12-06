@@ -5,6 +5,7 @@ import (
 	"go/token"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -146,6 +147,34 @@ func TestQuoteDollar(t *testing.T) {
 	} {
 		if got := QuoteDollar(c.in); got != c.want {
 			t.Errorf("QuoteDollar(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
+
+// SplitIdentifiers folds each element as FoldIdent does, keeps a separator
+// inside quotes, and refuses what parse_ident refuses.
+func TestSplitIdentifiers(t *testing.T) {
+	for _, tc := range []struct {
+		in   string
+		sep  byte
+		want []string
+	}{
+		{"a", ',', []string{"a"}},
+		{` A , "B c" ,d `, ',', []string{"a", "B c", "d"}},
+		{`"x,y", z`, ',', []string{"x,y", "z"}},
+		{`Sales."Q1"`, '.', []string{"sales", "Q1"}},
+		{`"a.b".c`, '.', []string{"a.b", "c"}},
+		{`"a""b"`, ',', []string{`a"b`}},
+		{"ÄbC", ',', []string{"Äbc"}},
+	} {
+		got, err := SplitIdentifiers(tc.in, tc.sep)
+		if err != nil || !slices.Equal(got, tc.want) {
+			t.Errorf("SplitIdentifiers(%q, %q) = %q, %v; want %q", tc.in, tc.sep, got, err, tc.want)
+		}
+	}
+	for _, in := range []string{"", "  ", "a,", ",a", "a,,b", `"a`, `a"`, `"a"b`, `b"a"`, `"a"x"b"`, `""`} {
+		if got, err := SplitIdentifiers(in, ','); err == nil {
+			t.Errorf("SplitIdentifiers(%q) = %q, want a refusal", in, got)
 		}
 	}
 }
