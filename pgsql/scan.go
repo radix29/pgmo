@@ -57,11 +57,17 @@ type Span struct {
 //     text when there is none; it is closed either way. A quoted span or
 //     block comment left open runs to the end of the text with Closed false.
 //   - A prefix (E, N, B, X, U& — either case), a dollar quote and a $N
-//     parameter start a token only as a word of their own, not inside one:
-//     "E'x'" is an escape literal, "ME'x'" is the word ME and then a plain
-//     literal; "a$$b$$" is one identifier, since '$' continues a name. A word
-//     is a run of isIdentByte inside one code span, so a span's closer ends
-//     it: $$a$$E'b' is a dollar quote and then an escape literal.
+//     parameter start a token only where the server's lexer starts one, never
+//     inside a word or number: "E'x'" is an escape literal, "ME'x'" is the
+//     word ME and then a plain literal; "a$$b$$" is one identifier, since '$'
+//     continues a name. A span's closer ends a word: $$a$$E'b' is a dollar
+//     quote and then an escape literal. A '$' that starts nothing is a token
+//     of its own ($E'x' is '$' and then an escape literal), as is the '$'
+//     after a number (1$$x$$ is 1 and then a dollar quote).
+//   - A number is scan.l's (numberEnd): "1.E'x'" is the number junk 1.E and
+//     then a plain literal, as is "1e'x'" — since PostgreSQL 15 an
+//     identifier glued to a number or a $N is part of the one token the
+//     server rejects as trailing junk, so it starts nothing.
 //   - Two literals separated by white space holding a newline are one
 //     constant to the server ('a'<LF>'b' is 'ab'); here they are two spans
 //     with code between, which is what a rewrite needs.
@@ -69,8 +75,9 @@ func Spans(s string) iter.Seq[Span] {
 	return func(yield func(Span) bool) {
 		code := 0 // where the pending code span starts
 		for i := 0; i < len(s); {
+			// Every i the switch sees is where a token starts: a word or
+			// number is skipped whole below, so its inner bytes never are.
 			c := s[i]
-			word := i == code || !isIdentByte(s[i-1]) // a token can start here
 			var next, next2 byte
 			if i+1 < len(s) {
 				next = s[i+1]
@@ -84,26 +91,26 @@ func Spans(s string) iter.Seq[Span] {
 				sp = scanQuoted(s, i, i, SpanLiteral, '\'')
 			case c == '"':
 				sp = scanQuoted(s, i, i, SpanQuotedIdent, '"')
-			case word && next == '\'' && (c == 'E' || c == 'e'):
+			case next == '\'' && (c == 'E' || c == 'e'):
 				sp = scanEscape(s, i)
-			case word && next == '\'' && (c == 'N' || c == 'n'):
+			case next == '\'' && (c == 'N' || c == 'n'):
 				sp = scanQuoted(s, i, i+1, SpanLiteral, '\'')
-			case word && next == '\'' && (c == 'B' || c == 'b' || c == 'X' || c == 'x'):
+			case next == '\'' && (c == 'B' || c == 'b' || c == 'X' || c == 'x'):
 				sp = Span{Kind: SpanBitLiteral, Start: i, End: len(s)}
 				if j := strings.IndexByte(s[i+2:], '\''); j >= 0 {
 					sp.End, sp.Closed = i+2+j+1, true
 				}
-			case word && (c == 'U' || c == 'u') && next == '&' && next2 == '\'':
+			case (c == 'U' || c == 'u') && next == '&' && next2 == '\'':
 				sp = scanQuoted(s, i, i+2, SpanUnicodeLiteral, '\'')
-			case word && (c == 'U' || c == 'u') && next == '&' && next2 == '"':
+			case (c == 'U' || c == 'u') && next == '&' && next2 == '"':
 				sp = scanQuoted(s, i, i+2, SpanUnicodeIdent, '"')
-			case word && c == '$' && isDigit(next):
+			case c == '$' && isDigit(next):
 				j := i + 2
 				for j < len(s) && isDigit(s[j]) {
 					j++
 				}
 				sp = Span{Kind: SpanParam, Start: i, End: j, Closed: true}
-			case word && c == '$' && dollarTag(s[i:]) != "":
+			case c == '$' && dollarTag(s[i:]) != "":
 				tag := dollarTag(s[i:])
 				sp = Span{Kind: SpanDollarLiteral, Start: i, End: len(s)}
 				if j := strings.Index(s[i+len(tag):], tag); j >= 0 {
@@ -127,6 +134,12 @@ func Spans(s string) iter.Seq[Span] {
 					}
 				}
 				sp = Span{Kind: SpanBlockComment, Start: i, End: j, Closed: depth == 0}
+			case isDigit(c), c == '.' && isDigit(next) && (i == 0 || s[i-1] != '.'):
+				i = numberEnd(s, i)
+				continue
+			case isTagStart(c):
+				i = identEnd(s, i+1)
+				continue
 			default:
 				i++
 				continue
@@ -138,6 +151,9 @@ func Spans(s string) iter.Seq[Span] {
 				return
 			}
 			code, i = sp.End, sp.End
+			if sp.Kind == SpanParam && i < len(s) && isTagStart(s[i]) {
+				i = identEnd(s, i+1) // $1abc: trailing junk, starting nothing
+			}
 		}
 		if code < len(s) {
 			yield(Span{Kind: SpanCode, Start: code, End: len(s), Closed: true})
@@ -424,8 +440,58 @@ func isTagStart(c byte) bool {
 }
 
 // isIdentByte reports whether c can continue an unquoted PostgreSQL word —
-// scan.l's ident_cont: a name start, a digit or '$'. Digits count so that a
-// number's trailing letter is not read as a prefix ("1e'x'").
+// scan.l's ident_cont: a name start, a digit or '$'.
 func isIdentByte(c byte) bool {
 	return isTagStart(c) || isDigit(c) || c == '$'
+}
+
+// identEnd returns the end of the word whose bytes continue at s[j].
+func identEnd(s string, j int) int {
+	for j < len(s) && isIdentByte(s[j]) {
+		j++
+	}
+	return j
+}
+
+// numberEnd returns the end of the number token starting at s[i], a digit
+// or a '.' before one, as scan.l reads it: decinteger (digits, an '_' only
+// between two), then a '.' and its digits (numeric) unless the '.' starts a
+// ".." range, then an exponent with its digits (real), then — the trailing
+// junk rules since PostgreSQL 15 — any identifier glued to it: 1.5e-3,
+// 1_000, 1.e5, and the junk 1abc, 1.E, 0x1F (a hex integer on 16, junk on
+// 15, the same extent either way). An exponent sign without digits ends
+// the junk there: 1e--x is the junk 1e- and then -x, no comment (live, 15
+// and 18: trailing junk at or near "1e-").
+func numberEnd(s string, i int) int {
+	digits := func(j int) int {
+		for j < len(s) && (isDigit(s[j]) || s[j] == '_' && j+1 < len(s) && isDigit(s[j+1])) {
+			j++
+		}
+		return j
+	}
+	j := i
+	if s[i] == '.' {
+		j = digits(i + 1)
+	} else {
+		j = digits(i)
+		if j < len(s) && s[j] == '.' && (j+1 >= len(s) || s[j+1] != '.') {
+			j = digits(j + 1)
+		}
+	}
+	if j < len(s) && s[j]|0x20 == 'e' {
+		k := j + 1
+		if k < len(s) && (s[k] == '+' || s[k] == '-') {
+			if k+1 >= len(s) || !isDigit(s[k+1]) {
+				return k + 1
+			}
+			k++
+		}
+		if k < len(s) && isDigit(s[k]) {
+			j = digits(k)
+		}
+	}
+	if j < len(s) && isTagStart(s[j]) {
+		j = identEnd(s, j+1)
+	}
+	return j
 }

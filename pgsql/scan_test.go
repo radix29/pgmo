@@ -34,6 +34,15 @@ func TestSpans(t *testing.T) {
 		{`E'\`, `elit:E'\!`},
 		{"ME'x'", "code:ME | lit:'x'"},
 		{"1e'x'", "code:1e | lit:'x'"},
+		// A prefix only where the server starts a token: not after a number's
+		// '.' (1.E is one junk token), but after a '$' that starts nothing.
+		{"1.E'x' 1.e5", "code:1.E | lit:'x' | code: 1.e5"},
+		{"1e-E'x' 1e-5E'x' .5E'x'", "code:1e- | elit:E'x' | code: 1e-5E | lit:'x' | code: .5E | lit:'x'"},
+		{"$E'x' 1$E'y'", "code:$ | elit:E'x' | code: 1$ | elit:E'y'"},
+		{"1$$x$$ 1.$1", "code:1 | dollar:$$x$$ | code: 1. | param:$1"},
+		{"$1E'x'", "param:$1 | code:E | lit:'x'"}, // live: trailing junk after parameter
+		{"1..2 x..$1", "code:1..2 x.. | param:$1"},
+		{"1e--x\n", "code:1e--x\n"}, // live: trailing junk at or near "1e-", then -x
 		{"éE'x'", "code:éE | lit:'x'"},
 		{"B'10' x'1f' X'' b'", "blit:B'10' | code:  | blit:x'1f' | code:  | blit:X'' | code:  | blit:b'!"},
 		{"B'1''0'", "blit:B'1' | lit:'0'"}, // no escape in a bit string (live: syntax error at '0')
@@ -147,6 +156,7 @@ func FuzzSpans(f *testing.F) {
 		"$$a$$", "$t$ $$ $t$", "$t$open", "a$$b$$", "$$a$$E'b'", "$1$$x$$", "$1, $23",
 		"SELECT $1, '$2' -- $2\n/* $1 */ \"$1\" $f$ $1 $f$",
 		"CREATE FUNCTION f() RETURNS int LANGUAGE sql AS $body$ SELECT 1 $body$",
+		"1.E'x' 1e-E'x' $E'x' 1$$x$$ $1E'x' 1..2 1_000.5e-3x .5E'x' 1e--x",
 	} {
 		f.Add(s)
 	}
