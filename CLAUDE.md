@@ -129,7 +129,7 @@ Module `github.com/radix29/pgmo`, MIT.
   `BlockingTree`, `CancelBackend`, `TerminateBackend` in `activity.go`;
   P6.2's cumulative statistics — `DatabaseStats`, `IOStats`,
   `BgWriterStats`, `CheckpointerStats`, `WALStats`, `ArchiverStats` in
-  `cumulative_stats.go`, `Database.TableStats`/`IndexStats`/`SequenceStats`/`TupleCounts`
+  `cumulative_stats.go`, `Database.TableStats`/`IndexStats`/`SequenceStats`/`TupleCounts`, `Table.Stats`
   in `relation_stats.go`, `Server.Progress`/`Database.Progress` in
   `progress.go`; P6.3's `Database.StatStatements`/`StatStatementsRef`,
   `StatStatements.Available`/`Top`/`Reset` in `stat_statements.go`; P6.4's
@@ -161,7 +161,7 @@ Module `github.com/radix29/pgmo`, MIT.
 pgmo is modelled on gosmo at **`23435669672e118c75f485d207077fa87e1337c0`**
 (2026-11-19 10:21:58 +01:00, `v0.3.0-10-g2343566`). Related baselines (the
 full table is `~/go/pgms/docs/PLAN.md` § Upstream baseline): gossms
-`ffa8e8b6afc7302fc8e82ca8596cf911392cfe96` (2026-11-20), tuikit
+`1613e24866d77ea1f5eb13f20a355417f29fad70` (2026-12-08), tuikit
 `54225788557f4bb439c0f8a5e72f4888e605d0f7` (2026-11-20).
 
 To find gosmo fixes or conventions worth porting:

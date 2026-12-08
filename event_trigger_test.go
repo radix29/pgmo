@@ -165,3 +165,20 @@ func TestEventTriggerByName(t *testing.T) {
 		t.Errorf("EventTriggerRef sent a statement")
 	}
 }
+
+func TestEventTriggerDefinition(t *testing.T) {
+	fn := pgmo.ObjectName{Schema: "Audit", Name: "log ddl"}
+	for _, tc := range []struct {
+		e    pgmo.EventTrigger
+		want string
+	}{
+		{pgmo.EventTrigger{Name: "evt", Event: pgmo.EventTriggerDDLCommandEnd, Function: fn},
+			"CREATE EVENT TRIGGER evt ON ddl_command_end\n    EXECUTE FUNCTION \"Audit\".\"log ddl\"()"},
+		{pgmo.EventTrigger{Name: "Evt", Event: pgmo.EventTriggerDDLCommandEnd, Function: fn, Tags: []string{"CREATE TABLE", "O'NEIL"}},
+			"CREATE EVENT TRIGGER \"Evt\" ON ddl_command_end\n    WHEN TAG IN ('CREATE TABLE', 'O''NEIL')\n    EXECUTE FUNCTION \"Audit\".\"log ddl\"()"},
+	} {
+		if got := tc.e.Definition(); got != tc.want {
+			t.Errorf("Definition() =\n%s\nwant\n%s", got, tc.want)
+		}
+	}
+}

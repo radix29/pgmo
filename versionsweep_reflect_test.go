@@ -347,6 +347,7 @@ var sweepReaders = map[string]string{
 	"Database.StatisticsObjectByName": "Database.StatisticsObjectByName",
 	"Table.Children":                  "Table.Children",
 	"Table.Size":                      "Table.Size",
+	"Table.Stats":                     "Table.Stats",
 	"Database.TableSizes":             "Database.TableSizes",
 	"Database.UsedNames":              "Database.UsedNames",
 
@@ -531,6 +532,7 @@ var sweepMustCall = []string{
 	"Database.PolicyByName",
 	"Table.Children",
 	"Table.Size",
+	"Table.Stats",
 	"Database.TableSizes",
 	"Database.UsedNames",
 

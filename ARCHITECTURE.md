@@ -2404,6 +2404,7 @@ operator's operand types, a table's part by table and name.
 | `ScriptSchema` | `CREATE SCHEMA`; default privileges `IN SCHEMA` |
 | `ScriptTable` | `CREATE TABLE` (columns through `ColumnSpec.definition`, validated non-FK constraints inline, `INHERITS` / `PARTITION OF … FOR VALUES`, `PARTITION BY`, `WITH`, `TABLESPACE`); then FKs and `NOT VALID` constraints as `ALTER TABLE [ONLY] … ADD CONSTRAINT`, `SET STATISTICS`, indexes, `CLUSTER ON`, statistics objects, RLS and policies, triggers and their state, rules and their state, column ACLs |
 | `ScriptView`, `ScriptMaterializedView`, `ScriptForeignTable` | `CREATE [OR REPLACE] VIEW … AS` `pg_get_viewdef`; column defaults; a view's triggers and rules; `WITH [NO] DATA` by `Populated`, a materialized view's indexes and statistics objects; FDW `OPTIONS` per column and table |
+| `ScriptViewDefinition`, `ScriptMaterializedViewDefinition` | the `CREATE` statement of `ScriptView`/`ScriptMaterializedView` alone (then owner, comment, privileges as the options ask), without the parts that follow it — a view's definition to read, as `pg_get_functiondef` is a routine's (pgMS's Object Explorer Details) |
 | `ScriptIndex`, `ScriptConstraint`, `ScriptTrigger`, `ScriptPolicy`, `ScriptRule` | one part of a table (`ErrInvalidRequest` for a constraint's or an attached index, an inherited constraint, a partition's copy of a trigger); a rule on a table or view (`scripter_rule.go`): `pg_get_ruledef` without its `;`, `OR REPLACE` under `ScriptAlter`, `ENABLE`/`DISABLE RULE` |
 | `ScriptStatisticsObject` | `pg_get_statisticsobjdef`, its name rewritten as the options write it (`IF NOT EXISTS` spliced after the keyword), `ALTER STATISTICS … SET STATISTICS` for a target ≥ 0, owner, comment; an extension's member left out of its table's script |
 | `ScriptFunction`, `ScriptProcedure`, `ScriptAggregate` | `pg_get_functiondef` (its `OR REPLACE` kept only under `ScriptAlter`); `CREATE AGGREGATE` from `pg_aggregate`, each option only when not the default |
@@ -2686,7 +2687,8 @@ a poller reads outside `InTransaction`.
 - **Per database, on `Database`** (the views show the reading database's
   relations only, so each reads in its own pool, with an `ObjectFilter`
   pushed into the query against `relationFilterColumns`): `TableStats`
-  (`pg_stat_all_tables` joined to `pg_statio_all_tables`), `IndexStats`
+  (`pg_stat_all_tables` joined to `pg_statio_all_tables`; `Table.Stats`
+  is its row for one table, by OID), `IndexStats`
   (`pg_stat_all_indexes` + `pg_statio_all_indexes`; the filter's name is
   the index's), `SequenceStats` (`pg_statio_all_sequences`).
   `TupleCounts` sums `n_live_tup`/`n_dead_tup` over the database's tables

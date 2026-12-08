@@ -781,6 +781,17 @@ func sweepTables(sw *sweep, db *Database) {
 		}
 		return err
 	})
+	sw.call("Table.Stats(app.parent)", func(ctx context.Context) error {
+		t, err := byName(ctx, "parent")
+		if err != nil {
+			return err
+		}
+		st, err := t.Stats(ctx)
+		if err == nil && (st.OID != t.OID || st.Schema != "app" || st.Name != "parent" || st.SampledAt.IsZero()) {
+			err = fmt.Errorf("%+v: want app.parent's row", *st)
+		}
+		return err
+	})
 	sw.call("Database.TableSizes(app)", func(ctx context.Context) error {
 		rows, err := db.TableSizes(ctx, ObjectFilter{Schema: []TextCriterion{{TextEquals, "app"}}})
 		if err != nil {
@@ -2001,6 +2012,24 @@ func sweepScripter(sw *sweep, db *Database) {
 			if o.Note != "" {
 				return fmt.Errorf("%s not scripted: %s", o.Label, o.Note)
 			}
+		}
+		return nil
+	})
+	sw.call("Scripter.ScriptViewDefinition(app.parent_names)", func(ctx context.Context) error {
+		sc := NewScripter(db, ScriptOptions{SchemaQualify: true})
+		v, err := sc.ScriptViewDefinition(ctx, "app", "parent_names")
+		if err != nil {
+			return err
+		}
+		m, err := sc.ScriptMaterializedViewDefinition(ctx, "app", "parent_totals")
+		if err != nil {
+			return err
+		}
+		if !strings.HasPrefix(v, "CREATE VIEW app.parent_names WITH (security_barrier = 'on') AS\n") ||
+			!strings.Contains(v, "FROM app.parent") || strings.Contains(v, "ALTER") ||
+			!strings.HasPrefix(m, "CREATE MATERIALIZED VIEW app.parent_totals AS\n") ||
+			!strings.Contains(m, "WITH DATA") || strings.Contains(m, "INDEX") {
+			return fmt.Errorf("view:\n%s\nmaterialized view:\n%s\nwant each CREATE alone", v, m)
 		}
 		return nil
 	})

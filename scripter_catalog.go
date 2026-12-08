@@ -100,15 +100,7 @@ func (sc *Scripter) ScriptEventTrigger(ctx context.Context, name string) (string
 			return s, nil
 		}
 		return o.script(op, o.drop("EVENT TRIGGER", ename), func(s *scriptText) error {
-			stmt := "CREATE EVENT TRIGGER " + ename + " ON " + pgsql.QuoteIdent(string(e.Event))
-			if len(e.Tags) > 0 {
-				tags := make([]string, len(e.Tags))
-				for i, t := range e.Tags {
-					tags[i] = pgsql.QuoteLiteral(t)
-				}
-				stmt += "\n    WHEN TAG IN (" + strings.Join(tags, ", ") + ")"
-			}
-			s.add(stmt + "\n    EXECUTE FUNCTION " + e.Function.QualifiedName() + "()")
+			s.add(e.Definition())
 			s.add(enableStatement("ALTER EVENT TRIGGER "+ename, e.Enabled))
 			s.add(o.owner("EVENT TRIGGER", ename, e.Owner))
 			s.add(o.comment("EVENT TRIGGER "+ename, e.Comment))

@@ -130,6 +130,30 @@ func (d *Database) TableStats(ctx context.Context, f ObjectFilter) ([]*TableStat
 ORDER BY n.nspname, c.relname`, args...)
 }
 
+// Stats reads the table's counters: Database.TableStats' row for this one
+// table, by its OID. A partitioned table's are its scans alone, its rows
+// being its partitions' (and before 16 it has none: ErrNotFound, as for a
+// table dropped since it was read). Any role may read them.
+func (t *Table) Stats(ctx context.Context) (*TableStats, error) {
+	if err := t.requireLoaded("read statistics of table"); err != nil {
+		return nil, err
+	}
+	q, err := t.on(ctx)
+	if err != nil {
+		return nil, err
+	}
+	what := "read statistics of table " + t.QualifiedName()
+	rows, err := scanRows(ctx, q, what, scanTableStats,
+		tableStatsSelect(int(t.db.server.version))+` AND s.relid = $1`, t.OID)
+	if err != nil {
+		return nil, err
+	}
+	if len(rows) == 0 {
+		return nil, notFoundf("pgmo: no statistics for table %s in database %q", t.QualifiedName(), t.db.Name)
+	}
+	return rows[0], nil
+}
+
 func scanTableStats(scan func(...any) error) (*TableStats, error) {
 	var (
 		t                                          TableStats

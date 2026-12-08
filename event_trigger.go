@@ -3,6 +3,7 @@ package pgmo
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/radix29/pgmo/pgsql"
 )
@@ -83,6 +84,23 @@ func (e *EventTrigger) Database() *Database { return e.db }
 // QualifiedName is the event trigger's name quoted for a statement. It has
 // no schema.
 func (e *EventTrigger) QualifiedName() string { return pgsql.QuoteIdent(e.Name) }
+
+// Definition is the event trigger's CREATE EVENT TRIGGER statement, built
+// from its fields: its event, WHEN TAG IN filter and function — what
+// Trigger.Definition is for a table's trigger. PostgreSQL has no function
+// rendering one. Its enabled state, owner and comment are
+// Scripter.ScriptEventTrigger's.
+func (e *EventTrigger) Definition() string {
+	stmt := "CREATE EVENT TRIGGER " + e.QualifiedName() + " ON " + pgsql.QuoteIdent(string(e.Event))
+	if len(e.Tags) > 0 {
+		tags := make([]string, len(e.Tags))
+		for i, t := range e.Tags {
+			tags[i] = pgsql.QuoteLiteral(t)
+		}
+		stmt += "\n    WHEN TAG IN (" + strings.Join(tags, ", ") + ")"
+	}
+	return stmt + "\n    EXECUTE FUNCTION " + e.Function.QualifiedName() + "()"
+}
 
 // eventTriggerSelect is the pg_event_trigger read an *EventTrigger is built
 // from, ending in WHERE true without an ORDER BY; scanEventTrigger reads its

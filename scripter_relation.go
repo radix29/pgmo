@@ -670,6 +670,22 @@ func (sc *Scripter) viewScript(p *viewParts) (string, error) {
 	})
 }
 
+// ScriptViewDefinition scripts the view schema.name's CREATE VIEW alone —
+// ScriptView's statement with its options and the server's rendering of its
+// query, without the column defaults, triggers and rules that follow it —
+// then, as sc's options ask, its owner, comment and privileges. What
+// pg_get_functiondef is to a routine: a definition to read, not a script
+// to rebuild the view with.
+func (sc *Scripter) ScriptViewDefinition(ctx context.Context, schema, name string) (string, error) {
+	return scriptOf(ctx, sc.in(schema), func(ctx context.Context) (*viewParts, error) {
+		v, err := sc.db.ViewByName(ctx, schema, name)
+		if err != nil {
+			return nil, err
+		}
+		return &viewParts{view: v}, nil
+	}, sc.viewScript)
+}
+
 type materializedViewParts struct {
 	view       *MaterializedView
 	columns    []*Column
@@ -683,7 +699,6 @@ type materializedViewParts struct {
 // statistics objects, owner, comments and privileges. ScriptAlter falls back to CREATE: PostgreSQL has no CREATE
 // OR REPLACE MATERIALIZED VIEW.
 func (sc *Scripter) ScriptMaterializedView(ctx context.Context, schema, name string) (string, error) {
-	op := "script materialized view " + pgsql.QualifiedName(schema, name)
 	return scriptOf(ctx, sc.in(schema), func(ctx context.Context) (*materializedViewParts, error) {
 		m, err := sc.db.MaterializedViewByName(ctx, schema, name)
 		if err != nil {
@@ -700,48 +715,68 @@ func (sc *Scripter) ScriptMaterializedView(ctx context.Context, schema, name str
 			return nil, err
 		}
 		return p, nil
-	}, func(p *materializedViewParts) (string, error) {
-		o, m := sc.opts, p.view
-		mname := o.name(m.Schema, m.Name)
-		if s, ok := o.member("materialized view "+mname, m.Origin); ok {
-			return s, nil
+	}, sc.materializedViewScript)
+}
+
+// ScriptMaterializedViewDefinition scripts the materialized view
+// schema.name's CREATE MATERIALIZED VIEW alone, as ScriptViewDefinition
+// does a view's: without the indexes and statistics objects
+// ScriptMaterializedView writes after it.
+func (sc *Scripter) ScriptMaterializedViewDefinition(ctx context.Context, schema, name string) (string, error) {
+	return scriptOf(ctx, sc.in(schema), func(ctx context.Context) (*materializedViewParts, error) {
+		m, err := sc.db.MaterializedViewByName(ctx, schema, name)
+		if err != nil {
+			return nil, err
 		}
-		return o.script(op, o.drop("MATERIALIZED VIEW", mname), func(s *scriptText) error {
-			opts, err := storageParameters(m.Options)
-			if err != nil {
-				return wrapScript(op, err)
-			}
-			stmt := "CREATE MATERIALIZED VIEW" + o.ifNotExists() + " " + mname
-			if opts != "" {
-				stmt += " WITH " + opts
-			}
-			if m.Tablespace != "" {
-				stmt += " TABLESPACE " + pgsql.QuoteIdent(m.Tablespace)
-			}
-			stmt += " AS\n" + viewQuery(m.Definition)
-			if m.Populated {
-				stmt += "\nWITH DATA"
-			} else {
-				stmt += "\nWITH NO DATA"
-			}
-			s.add(stmt)
-			s.add(sc.indexStatements(p.indexes, mname, false)...)
-			s.add(o.relationStatistics(p.statistics, m.Schema)...)
-			s.add(o.owner("MATERIALIZED VIEW", mname, m.Owner))
-			s.add(o.comment("MATERIALIZED VIEW "+mname, m.Comment))
-			for _, c := range p.columns {
-				s.add(o.comment("COLUMN "+mname+"."+pgsql.QuoteIdent(c.Name), c.Comment))
-			}
-			for _, i := range p.indexes {
-				s.add(o.comment("INDEX "+o.name(m.Schema, i.Name), i.Comment))
-			}
-			s.add(o.relationStatisticsTail(p.statistics, m.Schema)...)
-			s.add(o.privileges("TABLE "+mname, SecurableTable, m.Owner, m.Privileges, m.PrivilegesDefault, sc.db.server.version)...)
-			if o.IncludePrivileges {
-				s.add(columnACLStatements(mname, p.columns)...)
-			}
-			return nil
-		})
+		return &materializedViewParts{view: m}, nil
+	}, sc.materializedViewScript)
+}
+
+// materializedViewScript is ScriptMaterializedView's script of p.view; it
+// writes the indexes and statistics objects p holds, so a copy without them
+// is the materialized view alone.
+func (sc *Scripter) materializedViewScript(p *materializedViewParts) (string, error) {
+	op := "script materialized view " + pgsql.QualifiedName(p.view.Schema, p.view.Name)
+	o, m := sc.opts, p.view
+	mname := o.name(m.Schema, m.Name)
+	if s, ok := o.member("materialized view "+mname, m.Origin); ok {
+		return s, nil
+	}
+	return o.script(op, o.drop("MATERIALIZED VIEW", mname), func(s *scriptText) error {
+		opts, err := storageParameters(m.Options)
+		if err != nil {
+			return wrapScript(op, err)
+		}
+		stmt := "CREATE MATERIALIZED VIEW" + o.ifNotExists() + " " + mname
+		if opts != "" {
+			stmt += " WITH " + opts
+		}
+		if m.Tablespace != "" {
+			stmt += " TABLESPACE " + pgsql.QuoteIdent(m.Tablespace)
+		}
+		stmt += " AS\n" + viewQuery(m.Definition)
+		if m.Populated {
+			stmt += "\nWITH DATA"
+		} else {
+			stmt += "\nWITH NO DATA"
+		}
+		s.add(stmt)
+		s.add(sc.indexStatements(p.indexes, mname, false)...)
+		s.add(o.relationStatistics(p.statistics, m.Schema)...)
+		s.add(o.owner("MATERIALIZED VIEW", mname, m.Owner))
+		s.add(o.comment("MATERIALIZED VIEW "+mname, m.Comment))
+		for _, c := range p.columns {
+			s.add(o.comment("COLUMN "+mname+"."+pgsql.QuoteIdent(c.Name), c.Comment))
+		}
+		for _, i := range p.indexes {
+			s.add(o.comment("INDEX "+o.name(m.Schema, i.Name), i.Comment))
+		}
+		s.add(o.relationStatisticsTail(p.statistics, m.Schema)...)
+		s.add(o.privileges("TABLE "+mname, SecurableTable, m.Owner, m.Privileges, m.PrivilegesDefault, sc.db.server.version)...)
+		if o.IncludePrivileges {
+			s.add(columnACLStatements(mname, p.columns)...)
+		}
+		return nil
 	})
 }
 
