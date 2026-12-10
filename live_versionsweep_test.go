@@ -2137,6 +2137,27 @@ func sweepStatistics(sw *sweep, db *Database) {
 		}
 		return err
 	})
+	sw.call("Database.Catalog(scratch)", func(ctx context.Context) error {
+		cat, err := db.Catalog(ctx)
+		if err != nil {
+			return err
+		}
+		parent := slices.IndexFunc(cat.Relations, func(r CatalogRelation) bool { return r.Schema == "app" && r.Name == "parent" })
+		switch {
+		case !slices.Contains(cat.SearchPath, "pg_catalog") || !slices.Contains(cat.Schemas, "app"):
+			err = fmt.Errorf("search_path %q, schemas %q: want pg_catalog on the path and the schema app", cat.SearchPath, cat.Schemas)
+		case parent < 0 || len(cat.Relations[parent].Columns) == 0:
+			err = fmt.Errorf("no app.parent with columns among %d relations", len(cat.Relations))
+		case !slices.ContainsFunc(cat.Routines, func(r CatalogRoutine) bool {
+			return r.Schema == "pg_catalog" && r.Name == "pg_stat_get_activity" && len(r.Columns) > 0
+		}):
+			err = fmt.Errorf("no pg_catalog.pg_stat_get_activity with its OUT columns among %d routines", len(cat.Routines))
+		case !slices.Contains(cat.Types, CatalogType{Schema: "pg_catalog", Name: "int4"}) ||
+			slices.Contains(cat.Types, CatalogType{Schema: "pg_catalog", Name: "_int4"}):
+			err = fmt.Errorf("%d types: want int4 and not its array type _int4", len(cat.Types))
+		}
+		return err
+	})
 	sw.call("Database.TupleCounts(scratch)", func(ctx context.Context) error {
 		c, err := db.TupleCounts(ctx)
 		if err == nil && (c.Live < 0 || c.Dead < 0) {

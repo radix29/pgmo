@@ -111,7 +111,7 @@ Module `github.com/radix29/pgmo`, MIT.
   P4.14 — `ObjectAddress`, `Dependency`, `Database.Dependencies`/
   `Dependents` and `Server.Dependencies`/`Dependents`/`DependentDatabases`
   in `dependency.go`, every handle's `Address()` in `object_address.go`,
-  `Database.Search`/`SearchDefinitions` in `search.go`,
+  `Database.Search`/`SearchDefinitions` in `search.go`, `Database.Catalog` (pgms's completion snapshot) in `catalog.go`,
   `Database.ReassignOwned`/`DropOwned` in `role_write.go`; P5 started:
   P5.1's `Scripter`/`ServerScripter`, `ScriptOptions`, `ScriptVerb` and
   every family's `Script…` in `scripter*.go`, reading under fixed settings
