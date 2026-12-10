@@ -423,6 +423,7 @@ var sweepReaders = map[string]string{
 	"readDependencies":           "Database.Dependencies",
 	"Database.readOrderGraph":    "Scripter.ScriptDatabaseObjects",
 	"Database.describeObjects":   "Scripter.ScriptDatabaseObjects",
+	"Scripter.dmlRelation":       "Scripter.ScriptSelect",
 	"Server.DependentDatabases":  "Server.DependentDatabases",
 	"Database.Search":            "Database.Search",
 	"Database.SearchDefinitions": "Database.SearchDefinitions",
@@ -682,6 +683,8 @@ var sweepMustCall = []string{
 	// and the description of what it does not script, by hand on the
 	// fixture.
 	"Scripter.ScriptDatabaseObjects",
+	// The DML templates' relation read (P10.1), by hand on the fixture.
+	"Scripter.ScriptSelect",
 
 	// Activity (P6.1), by hand: both scopes of the session listing, the
 	// reading session by PID, and the locks — reflective as well, read in

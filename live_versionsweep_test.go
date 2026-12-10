@@ -2033,6 +2033,22 @@ func sweepScripter(sw *sweep, db *Database) {
 		}
 		return nil
 	})
+	sw.call("Scripter.ScriptSelect(app.parent)", func(ctx context.Context) error {
+		sc := NewScripter(db, DefaultScriptOptions())
+		sel, err := sc.ScriptSelect(ctx, "app", "parent")
+		if err != nil {
+			return err
+		}
+		ins, err := sc.ScriptInsert(ctx, "app", "parent_names")
+		if err != nil {
+			return err
+		}
+		if sel != "SELECT id\n     , name\n     , amount\nFROM   app.parent;\n" ||
+			!strings.Contains(ins, "VALUES     (<id, integer,>\n          , <name, app.citext,>);") {
+			return fmt.Errorf("select:\n%s\ninsert:\n%s", sel, ins)
+		}
+		return nil
+	})
 	sw.call("Scripter.ScriptDatabaseObjects(describe)", func(ctx context.Context) error {
 		s, err := db.SchemaByName(ctx, "app")
 		if err != nil {
