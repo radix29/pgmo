@@ -2923,7 +2923,8 @@ no session-wide plan capture (`SET SHOWPLAN_XML`), it has a statement,
   `ANALYZE` is refused (`ErrInvalidRequest`); the estimated plan runs.
 
 **Parsing** (`ParseExplainJSON`, pure Go; also for a plan saved from psql
-or `auto_explain`). The keys are the text format's labels and grow every
+or `auto_explain`, whose lone `{"Query Text", "Plan"}` object is taken as
+one entry, its text in `QueryPlan.QueryText`). The keys are the text format's labels and grow every
 release (18: fractional `Actual Rows`, `Disabled`, `WAL Buffers Full`,
 `Index Searches`; 17: `Serialization`, planning `Memory Used`), so a node
 has typed fields for what every reader needs — type, relationship,

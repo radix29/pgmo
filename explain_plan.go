@@ -45,6 +45,10 @@ type QueryPlan struct {
 	// Plan is the root node.
 	Plan *PlanNode
 
+	// QueryText is "Query Text": the statement, as auto_explain logs it;
+	// "" from EXPLAIN, which does not repeat it.
+	QueryText string
+
 	// PlanningTime is "Planning Time" (Summary), ExecutionTime "Execution
 	// Time" (Analyze with Summary); zero when not reported.
 	PlanningTime, ExecutionTime time.Duration
@@ -166,8 +170,9 @@ func (p PlanProperties) Get(key string) (any, bool) {
 }
 
 // ParseExplainJSON parses the output of EXPLAIN (FORMAT JSON): an array of
-// one entry per statement, each with its "Plan". Text that is not such a
-// document is refused with ErrInvalidRequest.
+// one entry per statement, each with its "Plan" — or one such entry alone,
+// as auto_explain logs a plan (log_format = json), with its "Query Text".
+// Text that is neither is refused with ErrInvalidRequest.
 func ParseExplainJSON(data []byte) ([]*QueryPlan, error) {
 	plans, err := parseExplain(data)
 	if err != nil {
@@ -188,8 +193,11 @@ func parseExplain(data []byte) ([]*QueryPlan, error) {
 		return nil, newMalformedPlan("text after the document")
 	}
 	entries, ok := v.([]any)
+	if entry, one := v.(PlanProperties); one {
+		entries, ok = []any{entry}, true // auto_explain's
+	}
 	if !ok {
-		return nil, newMalformedPlan("the document is not an array")
+		return nil, newMalformedPlan("the document is neither an array nor a plan")
 	}
 	plans := make([]*QueryPlan, 0, len(entries))
 	for i, e := range entries {
@@ -233,6 +241,8 @@ func queryPlan(props PlanProperties) (*QueryPlan, error) {
 			p.ExecutionTime = planMillis(kv.Value)
 		case "Query Identifier":
 			p.QueryIdentifier = planInt(kv.Value)
+		case "Query Text":
+			p.QueryText = planText(kv.Value)
 		case "Settings":
 			if s, ok := kv.Value.(PlanProperties); ok {
 				p.Settings = make(map[string]string, len(s))

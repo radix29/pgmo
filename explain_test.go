@@ -149,7 +149,8 @@ func TestExplainRetry(t *testing.T) {
 // analyzed, with every option each release has. testdata/explain/pgNN_*.json
 // were written by psql on the lab clusters (2026-12-02), each in a
 // rolled-back transaction over temporary tables, as
-// EXPLAIN (FORMAT JSON, …) of the statement the file is named for.
+// EXPLAIN (FORMAT JSON, …) of the statement the file is named for;
+// pgNN_auto_explain_* are auto_explain's (TestParseExplainAutoExplain).
 func TestParseExplainCorpus(t *testing.T) {
 	files, err := filepath.Glob("testdata/explain/*.json")
 	if err != nil || len(files) < 40 {
@@ -330,5 +331,33 @@ func TestParseExplainMalformed(t *testing.T) {
 	plans, err = pgmo.ParseExplainJSON([]byte(`[{"Plan": {"Node Type": "Result", "Actual Startup Time": 1.5, "Actual Loops": 1, "Plan Width": 4.0}}]`))
 	if err != nil || plans[0].Plan.ActualStartupTime != 1500*time.Microsecond || plans[0].Plan.PlanWidth != 4 {
 		t.Errorf("numbers: %+v, %v", plans, err)
+	}
+}
+
+// auto_explain logs one plan alone, not in an array, with the statement's
+// text (captured with log_format = json, log_analyze and log_buffers on the
+// lab, 2026-12-11).
+func TestParseExplainAutoExplain(t *testing.T) {
+	for _, v := range []string{"pg15", "pg18"} {
+		data, err := os.ReadFile("testdata/explain/" + v + "_auto_explain_analyze.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		plans, err := pgmo.ParseExplainJSON(data)
+		if err != nil || len(plans) != 1 {
+			t.Fatalf("%s: %d plans, %v", v, len(plans), err)
+		}
+		p := plans[0]
+		if !strings.HasPrefix(p.QueryText, "SELECT count(*) FROM pg_catalog.pg_class c") || p.Plan.NodeType != "Aggregate" ||
+			!p.Plan.Analyzed || p.Plan.Buffers.SharedHit == 0 {
+			t.Errorf("%s: %q %+v", v, p.QueryText, *p.Plan)
+		}
+		if _, ok := p.Properties.Get("Query Text"); !ok {
+			t.Errorf("%s: Query Text not kept in Properties", v)
+		}
+	}
+	plans, err := pgmo.ParseExplainJSON([]byte(`{"Plan": {"Node Type": "Result"}}`))
+	if err != nil || len(plans) != 1 || plans[0].QueryText != "" {
+		t.Errorf("an EXPLAIN entry alone: %v, %v", plans, err)
 	}
 }
