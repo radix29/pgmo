@@ -2108,6 +2108,13 @@ func sweepActivity(sw *sweep) {
 		}
 		return err
 	})
+	sw.call("Database.RelationNames(pg_class)", func(ctx context.Context) error {
+		names, err := sw.srv.DatabaseRef(sw.srv.CurrentDatabase()).RelationNames(ctx, []OID{1259})
+		if err == nil && names[1259] != (ObjectName{"pg_catalog", "pg_class"}) {
+			err = fmt.Errorf("names %v, want pg_catalog.pg_class for 1259", names)
+		}
+		return err
+	})
 }
 
 // sweepStatistics drives the cumulative statistics and progress reads

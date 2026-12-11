@@ -81,6 +81,11 @@ type RoleAccess struct {
 	// ALTER ROLE … SET need on another role, CREATEROLE the other half;
 	// before 16 CREATEROLE alone sufficed for every non-superuser role.
 	Admin bool
+
+	// Superuser is that role's own rolsuper: a superuser role's sessions
+	// are signalled (CancelBackend, TerminateBackend) by a superuser alone,
+	// pg_signal_backend and its privileges notwithstanding.
+	Superuser bool
 }
 
 // Probed reports whether these capabilities came from a server that
@@ -123,6 +128,16 @@ func (c *Capabilities) HoldsPrivilegesOf(role string) (held, known bool) {
 	return a.Privileges, ok
 }
 
+// IsSuperuserRole reports whether the named role has the SUPERUSER attribute
+// (RoleAccess.Superuser), with known as in HoldsPrivilegesOf.
+func (c *Capabilities) IsSuperuserRole(role string) (super, known bool) {
+	if c == nil {
+		return false, false
+	}
+	a, ok := c.Roles[role]
+	return a.Superuser, ok
+}
+
 // AdminOf reports whether the role holds ADMIN OPTION on the named role
 // (RoleAccess.Admin), with known as in HoldsPrivilegesOf.
 func (c *Capabilities) AdminOf(role string) (admin, known bool) {
@@ -135,8 +150,8 @@ func (c *Capabilities) AdminOf(role string) (admin, known bool) {
 
 // capabilitiesQuery reads current_user's attributes, the probed predefined
 // roles the server defines ($1) and those whose privileges current_user
-// holds, and every role's name with what current_user may do with it — three
-// arrays aggregated in one scan, so their elements line up. One row;
+// holds, and every role's name with what current_user may do with it and
+// whether it is a superuser — four arrays aggregated in one scan, so their elements line up. One row;
 // pg_roles, since pg_authid is readable by superusers only. The name arrays
 // are text[] so they scan into []string.
 const capabilitiesQuery = `SELECT r.rolname::pg_catalog.text, r.rolsuper, r.rolcreaterole, r.rolcreatedb, r.rolreplication, r.rolbypassrls,
@@ -145,11 +160,12 @@ const capabilitiesQuery = `SELECT r.rolname::pg_catalog.text, r.rolsuper, r.rolc
 	ARRAY(SELECT p.rolname::pg_catalog.text FROM pg_catalog.pg_roles p
 		WHERE p.rolname::pg_catalog.text = ANY ($1::pg_catalog.text[])
 		AND pg_catalog.pg_has_role(r.oid, p.oid, 'USAGE') ORDER BY 1),
-	a.names, a.usage, a.admin
+	a.names, a.usage, a.admin, a.super
 FROM pg_catalog.pg_roles r
 CROSS JOIN LATERAL (SELECT pg_catalog.array_agg(p.rolname::pg_catalog.text ORDER BY p.oid) AS names,
 		pg_catalog.array_agg(pg_catalog.pg_has_role(r.oid, p.oid, 'USAGE') ORDER BY p.oid) AS usage,
-		pg_catalog.array_agg(pg_catalog.pg_has_role(r.oid, p.oid, 'MEMBER WITH ADMIN OPTION') ORDER BY p.oid) AS admin
+		pg_catalog.array_agg(pg_catalog.pg_has_role(r.oid, p.oid, 'MEMBER WITH ADMIN OPTION') ORDER BY p.oid) AS admin,
+		pg_catalog.array_agg(p.rolsuper ORDER BY p.oid) AS super
 	FROM pg_catalog.pg_roles p) a
 WHERE r.rolname = current_user`
 
@@ -159,15 +175,16 @@ WHERE r.rolname = current_user`
 func (s *Server) Capabilities(ctx context.Context) (*Capabilities, error) {
 	var c Capabilities
 	var defined, held, names []string
-	var usage, admin []bool
+	var usage, admin, super []bool
 	err := queryRowScan(ctx, s.on(ctx), capabilitiesQuery, []any{ProbedPredefinedRoles},
 		&c.Role, &c.Superuser, &c.CreateRole, &c.CreateDB, &c.Replication, &c.BypassRLS, &defined, &held,
-		&names, &usage, &admin)
+		&names, &usage, &admin, &super)
 	if err != nil {
 		return nil, fmt.Errorf("pgmo: read capabilities: %w", err)
 	}
-	if len(usage) != len(names) || len(admin) != len(names) {
-		return nil, fmt.Errorf("pgmo: read capabilities: role arrays of different lengths (%d names, %d usage, %d admin)", len(names), len(usage), len(admin))
+	if len(usage) != len(names) || len(admin) != len(names) || len(super) != len(names) {
+		return nil, fmt.Errorf("pgmo: read capabilities: role arrays of different lengths (%d names, %d usage, %d admin, %d superuser)",
+			len(names), len(usage), len(admin), len(super))
 	}
 	c.PredefinedRoles = make(map[string]bool, len(defined))
 	for _, name := range defined {
@@ -175,7 +192,7 @@ func (s *Server) Capabilities(ctx context.Context) (*Capabilities, error) {
 	}
 	c.Roles = make(map[string]RoleAccess, len(names))
 	for i, name := range names {
-		c.Roles[name] = RoleAccess{Privileges: usage[i], Admin: admin[i]}
+		c.Roles[name] = RoleAccess{Privileges: usage[i], Admin: admin[i], Superuser: super[i]}
 	}
 	return &c, nil
 }

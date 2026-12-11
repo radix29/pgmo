@@ -116,6 +116,12 @@ func TestLiveCapabilities(t *testing.T) {
 				t.Errorf("superuser: Roles[%s] = %+v, want both", name, a)
 			}
 		}
+		if super, known := c.IsSuperuserRole(c.Role); !super || !known {
+			t.Errorf("IsSuperuserRole(%s) = %v, %v; want the connected superuser's", c.Role, super, known)
+		}
+		if super, known := c.IsSuperuserRole(full); super || !known {
+			t.Errorf("IsSuperuserRole(%s) = %v, %v; want a known non-superuser", full, super, known)
+		}
 	})
 
 	t.Run("every attribute, pg_monitor", func(t *testing.T) {

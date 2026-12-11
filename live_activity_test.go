@@ -169,6 +169,22 @@ func TestLiveActivity(t *testing.T) {
 		if !slices.ContainsFunc(locks, func(l *Lock) bool { return l.IsCurrent }) {
 			t.Errorf("%s.Locks: none of the reading session's own", name)
 		}
+
+		// RelationNames names what a lock names: the table, a shared
+		// catalog; an OID of no relation is absent.
+		var tOID OID
+		for _, l := range locks {
+			if l.RelationName == "t" && l.RelationSchema == schema {
+				tOID = l.RelationOID
+			}
+		}
+		names, err := s.DatabaseRef(s.CurrentDatabase()).RelationNames(ctx, []OID{tOID, 1259, 4294967000})
+		if err != nil {
+			t.Fatalf("RelationNames: %v", err)
+		}
+		if len(names) != 2 || names[tOID] != (ObjectName{schema, "t"}) || names[1259] != (ObjectName{"pg_catalog", "pg_class"}) {
+			t.Errorf("RelationNames = %v", names)
+		}
 	}
 
 	// A role with neither pg_signal_backend nor the holder's role may not

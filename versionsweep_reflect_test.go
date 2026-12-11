@@ -433,6 +433,8 @@ var sweepReaders = map[string]string{
 	"Server.Sessions":     "Server.Sessions",
 	"Server.SessionByPID": "Server.SessionByPID",
 	"readLocks":           "Server.Locks",
+	// Naming what a lock or progress read leaves unnamed (P11.4).
+	"Database.RelationNames": "Database.RelationNames",
 
 	// Cumulative statistics and progress (P6.2): the six progress views
 	// share one reader, driven through both forms.
@@ -693,6 +695,7 @@ var sweepMustCall = []string{
 	"Server.SessionByPID",
 	"Server.Locks",
 	"Database.Locks",
+	"Database.RelationNames",
 
 	// Cumulative statistics and progress (P6.2), reflective and by hand:
 	// the hand half asserts the scratch database's row and its fixture's

@@ -16,16 +16,20 @@ import (
 
 // capabilitiesRow is one answer to the capabilities read, in its SELECT
 // order: role, the five attributes, the defined roles, the held roles, then
-// the role names with their usage and admin answers (none here; see
-// withRoles).
+// the role names with their usage, admin and superuser answers (none here;
+// see withRoles).
 func capabilitiesRow(role string, super, createRole, createDB, repl, bypass bool, defined, held []string) []any {
-	return []any{role, super, createRole, createDB, repl, bypass, defined, held, []string{}, []bool{}, []bool{}}
+	return []any{role, super, createRole, createDB, repl, bypass, defined, held, []string{}, []bool{}, []bool{}, []bool{}}
 }
 
-// withRoles is row with its three role arrays replaced.
-func withRoles(row []any, names []string, usage, admin []bool) []any {
+// withRoles is row with its role arrays replaced; no role is a superuser
+// unless super names some.
+func withRoles(row []any, names []string, usage, admin []bool, super ...bool) []any {
 	out := slices.Clone(row)
-	out[8], out[9], out[10] = names, usage, admin
+	if super == nil {
+		super = make([]bool, len(names))
+	}
+	out[8], out[9], out[10], out[11] = names, usage, admin, super
 	return out
 }
 
@@ -37,14 +41,15 @@ func TestCapabilitiesRoles(t *testing.T) {
 	f.On("pg_has_role", pgmotest.Rows(withRoles(capabilitiesRow("app", false, true, false, false, false, []string{}, []string{}),
 		[]string{"app", "grp", "managed", "other"},
 		[]bool{true, true, false, false},
-		[]bool{false, false, true, false})))
+		[]bool{false, false, true, false},
+		false, false, false, true)))
 	c, err := f.Server().Capabilities(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := map[string]pgmo.RoleAccess{
 		"app": {Privileges: true}, "grp": {Privileges: true},
-		"managed": {Admin: true}, "other": {},
+		"managed": {Admin: true}, "other": {Superuser: true},
 	}
 	if !maps.Equal(c.Roles, want) {
 		t.Errorf("Roles = %v, want %v", c.Roles, want)
@@ -56,6 +61,12 @@ func TestCapabilitiesRoles(t *testing.T) {
 		if admin, known := c.AdminOf(name); admin != a.Admin || !known {
 			t.Errorf("AdminOf(%q) = %v, %v", name, admin, known)
 		}
+		if super, known := c.IsSuperuserRole(name); super != a.Superuser || !known {
+			t.Errorf("IsSuperuserRole(%q) = %v, %v", name, super, known)
+		}
+	}
+	if super, known := c.IsSuperuserRole("new"); super || known {
+		t.Errorf("IsSuperuserRole(new) = %v, %v; want unknown", super, known)
 	}
 	if held, known := c.HoldsPrivilegesOf("new"); held || known {
 		t.Errorf("HoldsPrivilegesOf(new) = %v, %v; want unknown", held, known)

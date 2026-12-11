@@ -943,10 +943,12 @@ reduced to what PostgreSQL checks at the cluster scope, and its
   checked on pg15 and pg18) — and `Admin` is `pg_has_role(…, 'MEMBER WITH
   ADMIN OPTION')`: GRANT/REVOKE of the role, and from 16 the other half,
   with `CREATEROLE`, of ALTER ROLE, COMMENT ON ROLE and ALTER ROLE … SET.
-  Three arrays aggregated in one scan of `pg_roles` (a `LATERAL`), so they
-  line up; arrays of different lengths are refused. `HoldsPrivilegesOf`
-  and `AdminOf` report a role missing from the map (created since) as
-  unknown.
+  `Superuser` is that role's own `rolsuper` (pgms P11.3): a superuser
+  role's sessions are a superuser's to signal, `pg_signal_backend`
+  notwithstanding. Four arrays aggregated in one scan of `pg_roles` (a
+  `LATERAL`), so they line up; arrays of different lengths are refused.
+  `HoldsPrivilegesOf`, `AdminOf` and `IsSuperuserRole` report a role
+  missing from the map (created since) as unknown.
 - **Fail open.** No three-way `CapabilityState`: every answer here is a
   boolean the server gives without NULLs. `Probed()` is false for a nil or
   zero value, where every accessor reads false — a gate checks `Probed`
@@ -2640,6 +2642,12 @@ Landed P6.1. gosmo's `ActiveSessions`/`SessionByID`/`KillSession` and
   rows and shared ones (`database = 0`) — another database's OID would match
   an unrelated `pg_class` row. `Database.Locks` reads through that
   database's pool so its relations are the ones named.
+- **`Database.RelationNames(ctx, oids)`** (`relation_names.go`) names the
+  relations a cluster-wide read (`Locks`, `Progress`) left unnamed: one
+  `pg_class` read in that database, `oid = ANY($1)`; an OID that is no
+  relation there (another database's, dropped) is absent from the map. A
+  caller groups the unnamed OIDs by database and asks each (pgms's
+  Activity Monitor, P11.4).
 - **`BlockingTree(sessions)`** is a pure derivation: head blockers (blocking,
   not blocked) at the root, waiters below; a process waiting on several
   appears under each; a wait cycle (before `deadlock_timeout`) is rooted at
