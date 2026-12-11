@@ -54,7 +54,7 @@ func TestLiveStatStatements(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !p.Installed || !p.Preloaded || p.Version != version || p.Schema == "" || p.Max <= 0 || p.Track == "" ||
-		p.ComputeQueryID == "" || p.StatsReset.IsZero() || p.Database() != db {
+		p.ComputeQueryID == "" || p.StatsReset.IsZero() || p.Database() != db || p.DatabaseOID == 0 || !p.CanReset {
 		t.Errorf("setup = %+v", *p)
 	}
 
@@ -88,6 +88,9 @@ func TestLiveStatStatements(t *testing.T) {
 		w.Database != s.CurrentDatabase() || !w.TopLevel || w.DetailsHidden || w.TotalExecTime <= 0 ||
 		w.SharedBlocksHit+w.SharedBlocksRead == 0 || w.SampledAt.IsZero() || !strings.Contains(w.Query, "$1") {
 		t.Errorf("workload = %+v", *w)
+	}
+	if p.DatabaseOID != dbOID {
+		t.Errorf("DatabaseOID = %d, want %d", p.DatabaseOID, dbOID)
 	}
 	if extensionAtLeast(version, "1.11") == w.StatsSince.IsZero() {
 		t.Errorf("version %s: StatsSince %v", version, w.StatsSince)
@@ -142,6 +145,11 @@ func TestLiveStatStatements(t *testing.T) {
 			return !x.DetailsHidden || x.QueryID != 0 || x.Query != "" || x.Calls == 0
 		}); i >= 0 {
 			t.Errorf("as %s: statement %d of %d not hidden: %+v", weak, i, len(seen), *seen[i])
+		}
+		if weakView, err := db.StatStatements(ctx); err != nil {
+			return err
+		} else if weakView.CanReset || weakView.DatabaseOID != dbOID {
+			t.Errorf("as %s: CanReset %v, DatabaseOID %d", weak, weakView.CanReset, weakView.DatabaseOID)
 		}
 		if err := p.Reset(ctx, StatementReset{QueryID: w.QueryID}); !IsPermissionDenied(err) {
 			t.Errorf("Reset as %s: %v, want a permission error", weak, err)

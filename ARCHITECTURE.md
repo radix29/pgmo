@@ -2748,8 +2748,11 @@ reads every database's statements.
 
 - **`Database.StatStatements(ctx)`** reads the setup into a
   `StatStatements` handle: `Installed`, `Schema`, `Version`, `Preloaded`,
-  `Max`, `Track`, `TrackUtility`, `TrackPlanning`, `ComputeQueryID`, and
-  (1.9+, when available) `Deallocations`/`StatsReset` from
+  `Max`, `Track`, `TrackUtility`, `TrackPlanning`, `ComputeQueryID`, the
+  database's `DatabaseOID` (for Top's filter; a Ref carries none),
+  `CanReset` (`has_function_privilege` EXECUTE on any overload of the
+  reset function — 1.11 replaced the three-argument one; added for pgMS
+  P11.5), and (1.9+, when available) `Deallocations`/`StatsReset` from
   `pg_stat_statements_info`. Missing pieces are not an error of the read;
   **`Available()`** names them: `ErrUnsupported` for no extension or no
   module (the message says what to run), `ErrUnsupportedVersion` below 1.8,

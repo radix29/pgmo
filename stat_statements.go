@@ -74,6 +74,15 @@ type StatStatements struct {
 	// "regress".
 	ComputeQueryID string
 
+	// DatabaseOID is the database's OID, for Top's DatabaseOID filter
+	// (a DatabaseRef carries none).
+	DatabaseOID OID
+
+	// CanReset reports the connected role may EXECUTE the extension's
+	// pg_stat_statements_reset: a superuser, or a role granted it. False
+	// unless Installed.
+	CanReset bool
+
 	// Deallocations are the times statements were evicted to stay within
 	// Max, and StatsReset when every statement was last reset — from
 	// pg_stat_statements_info (1.9 and later; zero before), and zero unless
@@ -117,11 +126,16 @@ func (p *StatStatements) Available() error {
 
 // statStatementsQuery reads the extension and the module's settings. The
 // settings are pg_settings rows only when the module is loaded, and
-// readable by any role.
+// readable by any role; so is has_function_privilege on the reset function
+// (any overload: 1.11 replaced the three-argument one).
 const statStatementsQuery = `SELECT x.oid IS NOT NULL, COALESCE(n.nspname::pg_catalog.text, ''), COALESCE(x.extversion, ''),
 	COALESCE(m.vartype = 'integer', false), COALESCE(m.setting, ''),
 	COALESCE(t.setting, ''), COALESCE(u.setting = 'on', false), COALESCE(p.setting = 'on', false),
-	pg_catalog.current_setting('compute_query_id')
+	pg_catalog.current_setting('compute_query_id'),
+	(SELECT d.oid FROM pg_catalog.pg_database d WHERE d.datname = pg_catalog.current_database()),
+	COALESCE((SELECT pg_catalog.bool_or(pg_catalog.has_function_privilege(f.oid, 'EXECUTE'))
+		FROM pg_catalog.pg_proc f
+		WHERE f.proname = 'pg_stat_statements_reset' AND f.pronamespace = x.extnamespace), false)
 FROM (SELECT 1) AS one
 LEFT JOIN pg_catalog.pg_extension x ON x.extname = 'pg_stat_statements'
 LEFT JOIN pg_catalog.pg_namespace n ON n.oid = x.extnamespace
@@ -144,7 +158,8 @@ func (d *Database) StatStatements(ctx context.Context) (*StatStatements, error) 
 	var max string
 	if err := queryRowScan(ctx, q, statStatementsQuery, nil,
 		&p.Installed, &p.Schema, &p.Version, &p.Preloaded, &max,
-		&p.Track, &p.TrackUtility, &p.TrackPlanning, &p.ComputeQueryID); err != nil {
+		&p.Track, &p.TrackUtility, &p.TrackPlanning, &p.ComputeQueryID,
+		&p.DatabaseOID, &p.CanReset); err != nil {
 		return nil, wrapRead(what, err)
 	}
 	if p.Preloaded {

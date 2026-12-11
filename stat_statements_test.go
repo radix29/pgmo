@@ -13,7 +13,8 @@ import (
 )
 
 // statStatementsSetupTypes are the setup read's column types.
-var statStatementsSetupTypes = types(one(pgtype.BoolOID), txt(2), one(pgtype.BoolOID), txt(2), repeat(2, pgtype.BoolOID), txt(1))
+var statStatementsSetupTypes = types(one(pgtype.BoolOID), txt(2), one(pgtype.BoolOID), txt(2), repeat(2, pgtype.BoolOID), txt(1),
+	one(pgtype.OIDOID), one(pgtype.BoolOID))
 
 // statStatementsFake answers the setup read in database appdb with row, and
 // pg_stat_statements_info with dealloc 9.
@@ -28,14 +29,14 @@ func statStatementsFake(t *testing.T, row []any) (*pgmotest.Fake, *pgmotest.Fake
 // The setup read fills every field; Available names what is missing, and a
 // missing piece is no error of the read.
 func TestStatStatementsSetup(t *testing.T) {
-	ready := []any{true, "ext", "1.12", true, "5000", "all", true, false, "auto"}
+	ready := []any{true, "ext", "1.12", true, "5000", "all", true, false, "auto", uint32(5), true}
 	f, other := statStatementsFake(t, ready)
 	p, err := f.Server().DatabaseRef("appdb").StatStatements(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !p.Installed || p.Schema != "ext" || p.Version != "1.12" || !p.Preloaded || p.Max != 5000 || p.Track != "all" ||
-		!p.TrackUtility || p.TrackPlanning || p.ComputeQueryID != "auto" || p.Deallocations != 9 || p.StatsReset.IsZero() ||
+		!p.TrackUtility || p.TrackPlanning || p.ComputeQueryID != "auto" || p.DatabaseOID != 5 || !p.CanReset || p.Deallocations != 9 || p.StatsReset.IsZero() ||
 		p.Available() != nil || p.Database().Name != "appdb" {
 		t.Errorf("setup = %+v, available %v", *p, p.Available())
 	}
@@ -49,9 +50,9 @@ func TestStatStatementsSetup(t *testing.T) {
 		is   error
 		says string
 	}{
-		{"not installed", []any{false, "", "", true, "5000", "top", true, true, "auto"}, pgmo.ErrUnsupported, "CREATE EXTENSION"},
-		{"not preloaded", []any{true, "public", "1.10", false, "", "", false, false, "auto"}, pgmo.ErrUnsupported, "shared_preload_libraries"},
-		{"too old", []any{true, "public", "1.7", true, "5000", "top", true, true, "auto"}, pgmo.ErrUnsupportedVersion, "UPDATE"},
+		{"not installed", []any{false, "", "", true, "5000", "top", true, true, "auto", uint32(5), true}, pgmo.ErrUnsupported, "CREATE EXTENSION"},
+		{"not preloaded", []any{true, "public", "1.10", false, "", "", false, false, "auto", uint32(5), true}, pgmo.ErrUnsupported, "shared_preload_libraries"},
+		{"too old", []any{true, "public", "1.7", true, "5000", "top", true, true, "auto", uint32(5), true}, pgmo.ErrUnsupportedVersion, "UPDATE"},
 	} {
 		f, other := statStatementsFake(t, c.row)
 		p, err := f.Server().DatabaseRef("appdb").StatStatements(t.Context())
@@ -78,7 +79,7 @@ func TestStatStatementsSetup(t *testing.T) {
 func TestTopStatements(t *testing.T) {
 	t0 := time.Date(2026, 11, 29, 10, 0, 0, 0, time.Local)
 	ms := time.Millisecond
-	f, other := statStatementsFake(t, []any{true, "public", "1.12", true, "5000", "top", true, true, "auto"})
+	f, other := statStatementsFake(t, []any{true, "public", "1.12", true, "5000", "top", true, true, "auto", uint32(5), true})
 	colTypes := types(one(pgtype.OIDOID), txt(1), one(pgtype.OIDOID), txt(1), one(pgtype.BoolOID), i8(1), txt(1), one(pgtype.BoolOID),
 		i8(1), f8(5), i8(1), f8(5), i8(11), f8(6), i8(4), i8(1), f8(1), i8(1), f8(1), i8(1), f8(1), i8(1), f8(1), i8(1), f8(1), i8(2), tz(3))
 	other.On("public.pg_stat_statements($1)", rowsOf(colTypes,
@@ -135,7 +136,7 @@ func TestTopStatements(t *testing.T) {
 
 // Bad options are refused before anything is sent.
 func TestTopStatementsRefusals(t *testing.T) {
-	f, other := statStatementsFake(t, []any{true, "public", "1.8", true, "5000", "top", true, true, "auto"})
+	f, other := statStatementsFake(t, []any{true, "public", "1.8", true, "5000", "top", true, true, "auto", uint32(5), true})
 	p, err := f.Server().DatabaseRef("appdb").StatStatements(t.Context())
 	if err != nil {
 		t.Fatal(err)
