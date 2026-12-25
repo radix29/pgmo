@@ -29,15 +29,16 @@ func readsOnlyIn(t *testing.T, f *pgmotest.Fake, table string) {
 func TestTableSizesFillEveryField(t *testing.T) {
 	f := pgmotest.New(t)
 	other := f.Database("appdb")
-	other.On("pg_total_relation_size", rowsOf(types(one(pgtype.OIDOID), txt(2), i8(4)),
-		[]any{uint32(16400), "app", "t", int64(1), int64(2), int64(3), int64(42)}))
+	other.On("pg_total_relation_size", rowsOf(types(one(pgtype.OIDOID), txt(2), i8(7)),
+		[]any{uint32(16400), "app", "t", int64(1), int64(2), int64(3), int64(42), int64(5), int64(6), int64(11)}))
 	readsOnlyIn(t, f, "pg_total_relation_size")
 	got, err := f.Server().DatabaseRef("appdb").TableSizes(t.Context(),
 		pgmo.ObjectFilter{Schema: []pgmo.TextCriterion{{Op: pgmo.TextEquals, Value: "app"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := pgmo.TableSizeRow{OID: 16400, Schema: "app", Name: "t", TableSize: pgmo.TableSize{Data: 1, Indexes: 2, Total: 3}, RowEstimate: 42}
+	want := pgmo.TableSizeRow{OID: 16400, Schema: "app", Name: "t", TableSize: pgmo.TableSize{Data: 1, Indexes: 2, Total: 3}, RowEstimate: 42,
+		Tree: pgmo.TableSize{Data: 5, Indexes: 6, Total: 11}}
 	if len(got) != 1 || *got[0] != want {
 		t.Fatalf("TableSizes = %+v, want [%+v]", got, want)
 	}
@@ -96,8 +97,8 @@ func TestTupleCounts(t *testing.T) {
 func TestMaterializedViewSizesFillEveryField(t *testing.T) {
 	f := pgmotest.New(t)
 	other := f.Database("appdb")
-	other.On("pg_total_relation_size", rowsOf(types(one(pgtype.OIDOID), txt(2), i8(4)),
-		[]any{uint32(16500), "app", "mv", int64(4), int64(5), int64(9), int64(-1)}))
+	other.On("pg_total_relation_size", rowsOf(types(one(pgtype.OIDOID), txt(2), i8(7)),
+		[]any{uint32(16500), "app", "mv", int64(4), int64(5), int64(9), int64(-1), int64(0), int64(0), int64(0)}))
 	readsOnlyIn(t, f, "pg_total_relation_size")
 	got, err := f.Server().DatabaseRef("appdb").MaterializedViewSizes(t.Context(),
 		pgmo.ObjectFilter{Name: []pgmo.TextCriterion{{Op: pgmo.TextEquals, Value: "mv"}}})

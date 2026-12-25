@@ -954,9 +954,13 @@ func sweepTables(sw *sweep, db *Database) {
 		for _, r := range rows {
 			names = append(names, r.Name)
 			if r.OID == 0 || r.Schema != "app" || r.Total != r.Data+r.Indexes ||
-				r.Name == "parent" && r.Data <= 0 || r.Name == "part" && r.TableSize != (TableSize{}) {
-				return fmt.Errorf("%+v: want an OID, app, Total the sum, data on app.parent, none on the partitioned app.part", *r)
+				r.Name == "parent" && r.Data <= 0 || r.Name == "part" && r.TableSize != (TableSize{}) ||
+				r.Name != "part" && r.Tree != (TableSize{}) {
+				return fmt.Errorf("%+v: want an OID, app, Total the sum, data on app.parent, on the partitioned app.part none but its tree's", *r)
 			}
+		}
+		if i, j := slices.Index(names, "part"), slices.Index(names, "part_2026"); i >= 0 && j >= 0 && rows[i].Tree != rows[j].TableSize {
+			return fmt.Errorf("app.part's tree %+v, want its one partition's %+v", rows[i].Tree, rows[j].TableSize)
 		}
 		if want := []string{"child", "parent", "part", "part_2026", "scratch"}; !slices.Equal(names, want) {
 			return fmt.Errorf("tables %q, want %q", names, want)

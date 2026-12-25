@@ -290,10 +290,8 @@ scripter (P5.1) writes a note for a member, never the member's DDL;
   END`). Tables, materialized views and schemas have
   `Database.TableSizes`, `MaterializedViewSizes`, `SchemaSizes`; a
   relation's indexes `IndexSizes`.
-- **A partitioned table's size is its own (0)**, in `Table.Size` and
-  `TableSizes` alike: summing its partitions is `pg_partition_tree` per
-  partitioned table, a subquery per row the listing rule forbids. Add a
-  `TableSizeRow` field for it if a caller needs the tree's total.
+- **A partitioned table's size is its own (0)** in `Table.Size`; a
+  `TableSizes` row's `Tree` sums its partitions.
 - **Not read yet:** `pg_database_collation_actual_version(oid)` (the
   version mismatch `ALTER DATABASE … REFRESH COLLATION VERSION` fixes),
   `age(datfrozenxid)` (wraparound, P6/P14), `dathasloginevt` (17+; a flag the server keeps so a login can skip
