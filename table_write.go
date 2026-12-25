@@ -451,18 +451,25 @@ func createTableStatement(num int, req CreateTableRequest) (string, error) {
 	if req.Unlogged {
 		b.WriteString("UNLOGGED ")
 	}
-	b.WriteString("TABLE " + pgsql.QualifiedName(req.Schema, req.Name))
+	b.WriteString("TABLE ")
+	b.WriteString(pgsql.QualifiedName(req.Schema, req.Name))
 	if partition {
 		if err := checkQualified("partition of", req.PartitionOf.Schema, req.PartitionOf.Name); err != nil {
 			return "", err
 		}
-		b.WriteString(" PARTITION OF " + req.PartitionOf.QualifiedName())
+		b.WriteString(" PARTITION OF ")
+		b.WriteString(req.PartitionOf.QualifiedName())
 		if len(elems) > 0 {
-			b.WriteString(" (" + strings.Join(elems, ", ") + ")")
+			b.WriteString(" (")
+			b.WriteString(strings.Join(elems, ", "))
+			b.WriteString(")")
 		}
-		b.WriteString(" " + sqlText(req.PartitionBound))
+		b.WriteString(" ")
+		b.WriteString(sqlText(req.PartitionBound))
 	} else {
-		b.WriteString(" (" + strings.Join(elems, ", ") + ")")
+		b.WriteString(" (")
+		b.WriteString(strings.Join(elems, ", "))
+		b.WriteString(")")
 		if len(req.Inherits) > 0 {
 			parents := make([]string, len(req.Inherits))
 			for i, p := range req.Inherits {
@@ -471,17 +478,22 @@ func createTableStatement(num int, req CreateTableRequest) (string, error) {
 				}
 				parents[i] = p.QualifiedName()
 			}
-			b.WriteString(" INHERITS (" + strings.Join(parents, ", ") + ")")
+			b.WriteString(" INHERITS (")
+			b.WriteString(strings.Join(parents, ", "))
+			b.WriteString(")")
 		}
 	}
 	if req.PartitionBy != "" {
-		b.WriteString(" PARTITION BY " + sqlText(req.PartitionBy))
+		b.WriteString(" PARTITION BY ")
+		b.WriteString(sqlText(req.PartitionBy))
 	}
 	if opts != "" {
-		b.WriteString(" WITH " + opts)
+		b.WriteString(" WITH ")
+		b.WriteString(opts)
 	}
 	if req.Tablespace != "" {
-		b.WriteString(" TABLESPACE " + pgsql.QuoteIdent(req.Tablespace))
+		b.WriteString(" TABLESPACE ")
+		b.WriteString(pgsql.QuoteIdent(req.Tablespace))
 	}
 	return b.String(), nil
 }

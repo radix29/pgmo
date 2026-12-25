@@ -63,9 +63,12 @@ func createViewStatement(req CreateViewRequest) (string, error) {
 	if req.OrReplace {
 		b.WriteString("OR REPLACE ")
 	}
-	b.WriteString("VIEW " + pgsql.QualifiedName(req.Schema, req.Name))
+	b.WriteString("VIEW ")
+	b.WriteString(pgsql.QualifiedName(req.Schema, req.Name))
 	if len(req.Columns) > 0 {
-		b.WriteString(" (" + identList(req.Columns) + ")")
+		b.WriteString(" (")
+		b.WriteString(identList(req.Columns))
+		b.WriteString(")")
 	}
 	var opts []string
 	if req.SecurityBarrier != nil {
@@ -75,13 +78,18 @@ func createViewStatement(req CreateViewRequest) (string, error) {
 		opts = append(opts, "security_invoker = "+strconv.FormatBool(*req.SecurityInvoker))
 	}
 	if len(opts) > 0 {
-		b.WriteString(" WITH (" + strings.Join(opts, ", ") + ")")
+		b.WriteString(" WITH (")
+		b.WriteString(strings.Join(opts, ", "))
+		b.WriteString(")")
 	}
-	b.WriteString(" AS " + sqlText(req.Query))
+	b.WriteString(" AS ")
+	b.WriteString(sqlText(req.Query))
 	switch req.CheckOption {
 	case CheckOptionNone:
 	case CheckOptionLocal, CheckOptionCascaded:
-		b.WriteString(" WITH " + req.CheckOption.String() + " CHECK OPTION")
+		b.WriteString(" WITH ")
+		b.WriteString(req.CheckOption.String())
+		b.WriteString(" CHECK OPTION")
 	default:
 		return "", invalidf("unknown check option %q", string(req.CheckOption))
 	}

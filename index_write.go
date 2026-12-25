@@ -140,7 +140,8 @@ func createIndexStatement(rel string, req CreateIndexRequest) (string, error) {
 		b.WriteString("CONCURRENTLY ")
 	}
 	if req.Name != "" {
-		b.WriteString(pgsql.QuoteIdent(req.Name) + " ")
+		b.WriteString(pgsql.QuoteIdent(req.Name))
+		b.WriteString(" ")
 	}
 	b.WriteString("ON ")
 	if req.Only {
@@ -148,23 +149,31 @@ func createIndexStatement(rel string, req CreateIndexRequest) (string, error) {
 	}
 	b.WriteString(rel)
 	if req.Method != "" {
-		b.WriteString(" USING " + pgsql.QuoteIdent(req.Method))
+		b.WriteString(" USING ")
+		b.WriteString(pgsql.QuoteIdent(req.Method))
 	}
-	b.WriteString(" (" + strings.Join(cols, ", ") + ")")
+	b.WriteString(" (")
+	b.WriteString(strings.Join(cols, ", "))
+	b.WriteString(")")
 	if len(req.Include) > 0 {
-		b.WriteString(" INCLUDE (" + identList(req.Include) + ")")
+		b.WriteString(" INCLUDE (")
+		b.WriteString(identList(req.Include))
+		b.WriteString(")")
 	}
 	if req.NullsNotDistinct {
 		b.WriteString(" NULLS NOT DISTINCT")
 	}
 	if opts != "" {
-		b.WriteString(" WITH " + opts)
+		b.WriteString(" WITH ")
+		b.WriteString(opts)
 	}
 	if req.Tablespace != "" {
-		b.WriteString(" TABLESPACE " + pgsql.QuoteIdent(req.Tablespace))
+		b.WriteString(" TABLESPACE ")
+		b.WriteString(pgsql.QuoteIdent(req.Tablespace))
 	}
 	if req.Predicate != "" {
-		b.WriteString(" WHERE " + req.Predicate)
+		b.WriteString(" WHERE ")
+		b.WriteString(req.Predicate)
 	}
 	return b.String(), nil
 }

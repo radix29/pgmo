@@ -95,7 +95,9 @@ func TestScriptCommentsContainHostileNames(t *testing.T) {
 			// writes them: a caller may show them its own way.
 			var sb strings.Builder
 			for _, w := range warnings {
-				sb.WriteString("-- " + w + "\n")
+				sb.WriteString("-- ")
+				sb.WriteString(w)
+				sb.WriteString("\n")
 			}
 			return sb.String()
 		},

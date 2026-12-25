@@ -321,7 +321,8 @@ func mustJSON(t *testing.T, p pgmo.PlanProperties) []byte {
 	t.Helper()
 	var b strings.Builder
 	for _, kv := range p {
-		b.WriteString(kv.Key + "=")
+		b.WriteString(kv.Key)
+		b.WriteString("=")
 		if s, ok := kv.Value.(string); ok {
 			b.WriteString(s)
 		}

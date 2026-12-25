@@ -187,7 +187,9 @@ func renderKeywordValue(kv map[string]string, maskPassword bool) string {
 		if b.Len() > 0 {
 			b.WriteByte(' ')
 		}
-		b.WriteString(k + "=" + quoteKeywordValueIfNeeded(v))
+		b.WriteString(k)
+		b.WriteString("=")
+		b.WriteString(quoteKeywordValueIfNeeded(v))
 	}
 	return b.String()
 }

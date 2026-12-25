@@ -196,20 +196,30 @@ func createFunctionStatement(req CreateFunctionRequest) (string, []string, error
 	if req.OrReplace {
 		b.WriteString("OR REPLACE ")
 	}
-	b.WriteString("FUNCTION " + pgsql.QualifiedName(req.Schema, req.Name) + "(" + strings.Join(params, ", ") + ")")
+	b.WriteString("FUNCTION ")
+	b.WriteString(pgsql.QualifiedName(req.Schema, req.Name))
+	b.WriteString("(")
+	b.WriteString(strings.Join(params, ", "))
+	b.WriteString(")")
 	switch {
 	case len(table) > 0:
-		b.WriteString(" RETURNS TABLE (" + strings.Join(table, ", ") + ")")
+		b.WriteString(" RETURNS TABLE (")
+		b.WriteString(strings.Join(table, ", "))
+		b.WriteString(")")
 	case req.ReturnsSet:
-		b.WriteString(" RETURNS SETOF " + sqlText(req.Returns))
+		b.WriteString(" RETURNS SETOF ")
+		b.WriteString(sqlText(req.Returns))
 	case req.Returns != "":
-		b.WriteString(" RETURNS " + sqlText(req.Returns))
+		b.WriteString(" RETURNS ")
+		b.WriteString(sqlText(req.Returns))
 	}
-	b.WriteString(" LANGUAGE " + pgsql.QuoteIdent(req.Language))
+	b.WriteString(" LANGUAGE ")
+	b.WriteString(pgsql.QuoteIdent(req.Language))
 	switch req.Volatility {
 	case "":
 	case VolatilityImmutable, VolatilityStable, VolatilityVolatile:
-		b.WriteString(" " + req.Volatility.String())
+		b.WriteString(" ")
+		b.WriteString(req.Volatility.String())
 	default:
 		return "", nil, invalidf("unknown volatility %q", string(req.Volatility))
 	}
@@ -225,20 +235,25 @@ func createFunctionStatement(req CreateFunctionRequest) (string, []string, error
 	switch req.Parallel {
 	case "":
 	case ParallelSafe, ParallelRestricted, ParallelUnsafe:
-		b.WriteString(" PARALLEL " + req.Parallel.String())
+		b.WriteString(" PARALLEL ")
+		b.WriteString(req.Parallel.String())
 	default:
 		return "", nil, invalidf("unknown parallel safety %q", string(req.Parallel))
 	}
 	if req.Cost != nil {
-		b.WriteString(" COST " + strconv.FormatFloat(*req.Cost, 'g', -1, 64))
+		b.WriteString(" COST ")
+		b.WriteString(strconv.FormatFloat(*req.Cost, 'g', -1, 64))
 	}
 	if req.Rows != nil {
-		b.WriteString(" ROWS " + strconv.FormatFloat(*req.Rows, 'g', -1, 64))
+		b.WriteString(" ROWS ")
+		b.WriteString(strconv.FormatFloat(*req.Rows, 'g', -1, 64))
 	}
 	for _, s := range settings {
-		b.WriteString(" " + s)
+		b.WriteString(" ")
+		b.WriteString(s)
 	}
-	b.WriteString(" AS " + pgsql.QuoteDollar(req.Body))
+	b.WriteString(" AS ")
+	b.WriteString(pgsql.QuoteDollar(req.Body))
 	return b.String(), inputs, nil
 }
 
@@ -318,15 +333,22 @@ func createProcedureStatement(req CreateProcedureRequest) (string, []string, err
 	if req.OrReplace {
 		b.WriteString("OR REPLACE ")
 	}
-	b.WriteString("PROCEDURE " + pgsql.QualifiedName(req.Schema, req.Name) + "(" + strings.Join(params, ", ") + ")")
-	b.WriteString(" LANGUAGE " + pgsql.QuoteIdent(req.Language))
+	b.WriteString("PROCEDURE ")
+	b.WriteString(pgsql.QualifiedName(req.Schema, req.Name))
+	b.WriteString("(")
+	b.WriteString(strings.Join(params, ", "))
+	b.WriteString(")")
+	b.WriteString(" LANGUAGE ")
+	b.WriteString(pgsql.QuoteIdent(req.Language))
 	if req.SecurityDefiner {
 		b.WriteString(" SECURITY DEFINER")
 	}
 	for _, s := range settings {
-		b.WriteString(" " + s)
+		b.WriteString(" ")
+		b.WriteString(s)
 	}
-	b.WriteString(" AS " + pgsql.QuoteDollar(req.Body))
+	b.WriteString(" AS ")
+	b.WriteString(pgsql.QuoteDollar(req.Body))
 	return b.String(), inputs, nil
 }
 

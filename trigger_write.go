@@ -108,8 +108,14 @@ func createTriggerStatement(req CreateTriggerRequest) (string, error) {
 	if req.Constraint {
 		b.WriteString("CONSTRAINT ")
 	}
-	b.WriteString("TRIGGER " + pgsql.QuoteIdent(req.Name) + " " + string(req.Timing) + " " + strings.Join(events, " OR ") +
-		" ON " + pgsql.QualifiedName(req.Schema, req.Table))
+	b.WriteString("TRIGGER ")
+	b.WriteString(pgsql.QuoteIdent(req.Name))
+	b.WriteString(" ")
+	b.WriteString(string(req.Timing))
+	b.WriteString(" ")
+	b.WriteString(strings.Join(events, " OR "))
+	b.WriteString(" ON ")
+	b.WriteString(pgsql.QualifiedName(req.Schema, req.Table))
 	if req.Deferrable {
 		b.WriteString(" DEFERRABLE")
 	}
@@ -119,10 +125,12 @@ func createTriggerStatement(req CreateTriggerRequest) (string, error) {
 	if req.OldTable != "" || req.NewTable != "" {
 		b.WriteString(" REFERENCING")
 		if req.OldTable != "" {
-			b.WriteString(" OLD TABLE AS " + pgsql.QuoteIdent(req.OldTable))
+			b.WriteString(" OLD TABLE AS ")
+			b.WriteString(pgsql.QuoteIdent(req.OldTable))
 		}
 		if req.NewTable != "" {
-			b.WriteString(" NEW TABLE AS " + pgsql.QuoteIdent(req.NewTable))
+			b.WriteString(" NEW TABLE AS ")
+			b.WriteString(pgsql.QuoteIdent(req.NewTable))
 		}
 	}
 	if req.ForEachRow {
@@ -131,13 +139,19 @@ func createTriggerStatement(req CreateTriggerRequest) (string, error) {
 		b.WriteString(" FOR EACH STATEMENT")
 	}
 	if req.When != "" {
-		b.WriteString(" WHEN (" + sqlText(req.When) + ")")
+		b.WriteString(" WHEN (")
+		b.WriteString(sqlText(req.When))
+		b.WriteString(")")
 	}
 	args := make([]string, len(req.Arguments))
 	for i, a := range req.Arguments {
 		args[i] = pgsql.QuoteLiteral(a)
 	}
-	b.WriteString(" EXECUTE FUNCTION " + req.Function.QualifiedName() + "(" + strings.Join(args, ", ") + ")")
+	b.WriteString(" EXECUTE FUNCTION ")
+	b.WriteString(req.Function.QualifiedName())
+	b.WriteString("(")
+	b.WriteString(strings.Join(args, ", "))
+	b.WriteString(")")
 	return b.String(), nil
 }
 

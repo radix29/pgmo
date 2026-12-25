@@ -166,7 +166,9 @@ func tree(nodes []*pgmo.BlockingNode) string {
 		}
 		b.WriteString(strconv.Itoa(n.PID))
 		if len(n.Blocked) > 0 {
-			b.WriteString("(" + tree(n.Blocked) + ")")
+			b.WriteString("(")
+			b.WriteString(tree(n.Blocked))
+			b.WriteString(")")
 		}
 	}
 	return b.String()

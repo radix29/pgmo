@@ -341,23 +341,33 @@ func (sc *Scripter) createTable(p *tableParts, name string) (string, error) {
 		b.WriteString("TEMPORARY ")
 		name = pgsql.QuoteIdent(t.Name) // a temporary table is created in the session's own schema
 	}
-	b.WriteString("TABLE" + o.ifNotExists() + " " + name)
+	b.WriteString("TABLE")
+	b.WriteString(o.ifNotExists())
+	b.WriteString(" ")
+	b.WriteString(name)
 	if partition || typed {
 		if partition {
-			b.WriteString(" PARTITION OF " + t.Parents[0].QualifiedName())
+			b.WriteString(" PARTITION OF ")
+			b.WriteString(t.Parents[0].QualifiedName())
 		} else {
-			b.WriteString(" OF " + t.OfType.QualifiedName())
+			b.WriteString(" OF ")
+			b.WriteString(t.OfType.QualifiedName())
 		}
 		if len(elems) > 0 {
-			b.WriteString(" (\n    " + strings.Join(elems, ",\n    ") + "\n)")
+			b.WriteString(" (\n    ")
+			b.WriteString(strings.Join(elems, ",\n    "))
+			b.WriteString("\n)")
 		}
 		if partition {
-			b.WriteString("\n" + t.PartitionBound)
+			b.WriteString("\n")
+			b.WriteString(t.PartitionBound)
 		}
 	} else {
 		b.WriteString(" (")
 		if len(elems) > 0 {
-			b.WriteString("\n    " + strings.Join(elems, ",\n    ") + "\n")
+			b.WriteString("\n    ")
+			b.WriteString(strings.Join(elems, ",\n    "))
+			b.WriteString("\n")
 		}
 		b.WriteString(")")
 		if len(t.Parents) > 0 {
@@ -365,11 +375,14 @@ func (sc *Scripter) createTable(p *tableParts, name string) (string, error) {
 			for i, par := range t.Parents {
 				parents[i] = par.QualifiedName()
 			}
-			b.WriteString("\nINHERITS (" + strings.Join(parents, ", ") + ")")
+			b.WriteString("\nINHERITS (")
+			b.WriteString(strings.Join(parents, ", "))
+			b.WriteString(")")
 		}
 	}
 	if t.PartitionKey != "" {
-		b.WriteString("\nPARTITION BY " + t.PartitionKey)
+		b.WriteString("\nPARTITION BY ")
+		b.WriteString(t.PartitionKey)
 	}
 	inherited := t.parentAccessMethod
 	if inherited == "" {
@@ -381,10 +394,12 @@ func (sc *Scripter) createTable(p *tableParts, name string) (string, error) {
 		return "", err
 	}
 	if opts != "" {
-		b.WriteString("\nWITH " + opts)
+		b.WriteString("\nWITH ")
+		b.WriteString(opts)
 	}
 	if t.Tablespace != "" {
-		b.WriteString("\nTABLESPACE " + pgsql.QuoteIdent(t.Tablespace))
+		b.WriteString("\nTABLESPACE ")
+		b.WriteString(pgsql.QuoteIdent(t.Tablespace))
 	}
 	return b.String(), nil
 }
@@ -998,21 +1013,30 @@ func (sc *Scripter) ScriptTrigger(ctx context.Context, schema, table, name strin
 // fields: PostgreSQL has no function rendering one.
 func policyCreate(p *Policy, rel string) string {
 	var b strings.Builder
-	b.WriteString("CREATE POLICY " + pgsql.QuoteIdent(p.Name) + " ON " + rel)
+	b.WriteString("CREATE POLICY ")
+	b.WriteString(pgsql.QuoteIdent(p.Name))
+	b.WriteString(" ON ")
+	b.WriteString(rel)
 	if !p.Permissive {
 		b.WriteString(" AS RESTRICTIVE")
 	}
 	if p.Command != PolicyAll && p.Command != "" {
-		b.WriteString(" FOR " + p.Command.String())
+		b.WriteString(" FOR ")
+		b.WriteString(p.Command.String())
 	}
 	if len(p.Roles) > 0 && !(len(p.Roles) == 1 && p.Roles[0] == "") {
-		b.WriteString(" TO " + roleSpecs(p.Roles))
+		b.WriteString(" TO ")
+		b.WriteString(roleSpecs(p.Roles))
 	}
 	if p.Using != "" {
-		b.WriteString(" USING (" + p.Using + ")")
+		b.WriteString(" USING (")
+		b.WriteString(p.Using)
+		b.WriteString(")")
 	}
 	if p.WithCheck != "" {
-		b.WriteString(" WITH CHECK (" + p.WithCheck + ")")
+		b.WriteString(" WITH CHECK (")
+		b.WriteString(p.WithCheck)
+		b.WriteString(")")
 	}
 	return b.String()
 }
@@ -1365,30 +1389,43 @@ func (sc *Scripter) foreignTableScript(p *foreignTableParts) (string, error) {
 			}
 		}
 		var b strings.Builder
-		b.WriteString("CREATE FOREIGN TABLE" + o.ifNotExists() + " " + fname)
+		b.WriteString("CREATE FOREIGN TABLE")
+		b.WriteString(o.ifNotExists())
+		b.WriteString(" ")
+		b.WriteString(fname)
 		body := ""
 		if len(elems) > 0 {
 			body = "\n    " + strings.Join(elems, ",\n    ") + "\n"
 		}
 		if partition {
-			b.WriteString(" PARTITION OF " + f.Parents[0].QualifiedName())
+			b.WriteString(" PARTITION OF ")
+			b.WriteString(f.Parents[0].QualifiedName())
 			if body != "" {
-				b.WriteString(" (" + body + ")")
+				b.WriteString(" (")
+				b.WriteString(body)
+				b.WriteString(")")
 			}
-			b.WriteString("\n" + f.PartitionBound)
+			b.WriteString("\n")
+			b.WriteString(f.PartitionBound)
 		} else {
-			b.WriteString(" (" + body + ")")
+			b.WriteString(" (")
+			b.WriteString(body)
+			b.WriteString(")")
 			if len(f.Parents) > 0 && !attach {
 				parents := make([]string, len(f.Parents))
 				for i, par := range f.Parents {
 					parents[i] = par.QualifiedName()
 				}
-				b.WriteString("\nINHERITS (" + strings.Join(parents, ", ") + ")")
+				b.WriteString("\nINHERITS (")
+				b.WriteString(strings.Join(parents, ", "))
+				b.WriteString(")")
 			}
 		}
-		b.WriteString("\nSERVER " + pgsql.QuoteIdent(f.Server))
+		b.WriteString("\nSERVER ")
+		b.WriteString(pgsql.QuoteIdent(f.Server))
 		if len(f.Options) > 0 {
-			b.WriteString("\nOPTIONS " + genericOptions(f.Options))
+			b.WriteString("\nOPTIONS ")
+			b.WriteString(genericOptions(f.Options))
 		}
 		for _, q := range p.sequences {
 			s.add(sc.sequenceCreate(q, o.sequenceName(f.Schema, q)))

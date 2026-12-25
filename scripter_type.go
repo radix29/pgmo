@@ -69,15 +69,24 @@ func (sc *Scripter) sequenceCreate(q *Sequence, qname string) string {
 	case PersistenceTemporary:
 		b.WriteString("TEMPORARY ")
 	}
-	b.WriteString("SEQUENCE" + sc.opts.ifNotExists() + " " + qname)
+	b.WriteString("SEQUENCE")
+	b.WriteString(sc.opts.ifNotExists())
+	b.WriteString(" ")
+	b.WriteString(qname)
 	if q.DataType != "" {
-		b.WriteString("\n    AS " + q.DataType)
+		b.WriteString("\n    AS ")
+		b.WriteString(q.DataType)
 	}
-	b.WriteString("\n    START WITH " + strconv.FormatInt(q.Start, 10))
-	b.WriteString("\n    INCREMENT BY " + strconv.FormatInt(q.Increment, 10))
-	b.WriteString("\n    MINVALUE " + strconv.FormatInt(q.MinValue, 10))
-	b.WriteString("\n    MAXVALUE " + strconv.FormatInt(q.MaxValue, 10))
-	b.WriteString("\n    CACHE " + strconv.FormatInt(q.Cache, 10))
+	b.WriteString("\n    START WITH ")
+	b.WriteString(strconv.FormatInt(q.Start, 10))
+	b.WriteString("\n    INCREMENT BY ")
+	b.WriteString(strconv.FormatInt(q.Increment, 10))
+	b.WriteString("\n    MINVALUE ")
+	b.WriteString(strconv.FormatInt(q.MinValue, 10))
+	b.WriteString("\n    MAXVALUE ")
+	b.WriteString(strconv.FormatInt(q.MaxValue, 10))
+	b.WriteString("\n    CACHE ")
+	b.WriteString(strconv.FormatInt(q.Cache, 10))
 	if q.Cycle {
 		b.WriteString("\n    CYCLE")
 	} else {
@@ -271,15 +280,21 @@ func (sc *Scripter) scriptDomain(ctx context.Context, schema, name string, detac
 		}
 		return o.script(op, o.drop("DOMAIN", dname), func(s *scriptText) error {
 			var b strings.Builder
-			b.WriteString("CREATE DOMAIN " + dname + " AS " + m.BaseType)
+			b.WriteString("CREATE DOMAIN ")
+			b.WriteString(dname)
+			b.WriteString(" AS ")
+			b.WriteString(m.BaseType)
 			if m.Collation.Name != "" {
-				b.WriteString("\n    COLLATE " + m.Collation.QualifiedName())
+				b.WriteString("\n    COLLATE ")
+				b.WriteString(m.Collation.QualifiedName())
 			}
 			if m.Default != "" {
-				b.WriteString("\n    DEFAULT " + m.Default)
+				b.WriteString("\n    DEFAULT ")
+				b.WriteString(m.Default)
 			}
 			if m.NotNull {
-				b.WriteString("\n   " + notNullClause(domainNotNullName(m), false))
+				b.WriteString("\n   ")
+				b.WriteString(notNullClause(domainNotNullName(m), false))
 			}
 			var later []string
 			for _, c := range m.Constraints {
@@ -288,7 +303,10 @@ func (sc *Scripter) scriptDomain(ctx context.Context, schema, name string, detac
 				case c.Kind == ConstraintNotNull:
 					// 17+ keeps NOT NULL as a constraint row too; written above.
 				case c.Validated:
-					b.WriteString("\n    CONSTRAINT " + pgsql.QuoteIdent(c.Name) + " " + c.Definition)
+					b.WriteString("\n    CONSTRAINT ")
+					b.WriteString(pgsql.QuoteIdent(c.Name))
+					b.WriteString(" ")
+					b.WriteString(c.Definition)
 				default:
 					later = append(later, addDomainConstraint(dname, c))
 				}

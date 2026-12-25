@@ -136,7 +136,8 @@ func (o ExplainOptions) statement(num int, op string) (string, error) {
 		b.WriteString(", MEMORY true")
 	}
 	if o.Serialize != ExplainSerializeNone {
-		b.WriteString(", SERIALIZE " + string(o.Serialize))
+		b.WriteString(", SERIALIZE ")
+		b.WriteString(string(o.Serialize))
 	}
 	b.WriteString(")\n")
 	return b.String(), nil

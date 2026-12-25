@@ -80,7 +80,10 @@ type CreatePolicyRequest struct {
 // cannot be written. No prefix: the caller names the operation.
 func createPolicyStatement(req CreatePolicyRequest) (string, error) {
 	var b strings.Builder
-	b.WriteString("CREATE POLICY " + pgsql.QuoteIdent(req.Name) + " ON " + pgsql.QualifiedName(req.Schema, req.Table))
+	b.WriteString("CREATE POLICY ")
+	b.WriteString(pgsql.QuoteIdent(req.Name))
+	b.WriteString(" ON ")
+	b.WriteString(pgsql.QualifiedName(req.Schema, req.Table))
 	if req.Restrictive {
 		b.WriteString(" AS RESTRICTIVE")
 	}
@@ -89,19 +92,25 @@ func createPolicyStatement(req CreatePolicyRequest) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		b.WriteString(" FOR " + cmd)
+		b.WriteString(" FOR ")
+		b.WriteString(cmd)
 	}
 	if req.Roles != nil {
 		if len(req.Roles) == 0 {
 			return "", invalidf("an empty role list (nil is PUBLIC)")
 		}
-		b.WriteString(" TO " + roleSpecs(req.Roles))
+		b.WriteString(" TO ")
+		b.WriteString(roleSpecs(req.Roles))
 	}
 	if req.Using != "" {
-		b.WriteString(" USING (" + sqlText(req.Using) + ")")
+		b.WriteString(" USING (")
+		b.WriteString(sqlText(req.Using))
+		b.WriteString(")")
 	}
 	if req.WithCheck != "" {
-		b.WriteString(" WITH CHECK (" + sqlText(req.WithCheck) + ")")
+		b.WriteString(" WITH CHECK (")
+		b.WriteString(sqlText(req.WithCheck))
+		b.WriteString(")")
 	}
 	return b.String(), nil
 }

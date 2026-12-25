@@ -147,9 +147,13 @@ func (o ConnectionOptions) connString() (string, error) {
 		}
 		if uri {
 			sep = "&"
-			b.WriteString(uriEscape(k) + "=" + uriEscape(kv[k]))
+			b.WriteString(uriEscape(k))
+			b.WriteString("=")
+			b.WriteString(uriEscape(kv[k]))
 		} else {
-			b.WriteString(k + "=" + quoteKeywordValue(kv[k]))
+			b.WriteString(k)
+			b.WriteString("=")
+			b.WriteString(quoteKeywordValue(kv[k]))
 		}
 	}
 	return b.String(), nil

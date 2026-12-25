@@ -132,7 +132,8 @@ func TestSecretsNeverCapturedOrSent(t *testing.T) {
 			}
 			sent.Reset()
 			for _, q := range f15.Queries()[before:] {
-				sent.WriteString(q.Text + "\n")
+				sent.WriteString(q.Text)
+				sent.WriteString("\n")
 			}
 			wantVerifiers(t, "statements sent to 15", sent.String(), w.passwords, scram.DefaultIterations)
 

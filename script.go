@@ -99,7 +99,9 @@ func (c *ScriptCollector) String() string {
 			b.WriteString("\n")
 		}
 		if multi && (i == 0 || e.Database != entries[i-1].Database) {
-			b.WriteString("-- database " + pgsql.CommentSafe(e.Database) + "\n")
+			b.WriteString("-- database ")
+			b.WriteString(pgsql.CommentSafe(e.Database))
+			b.WriteString("\n")
 		}
 		b.WriteString(terminated(e.SQL))
 		b.WriteString("\n")
