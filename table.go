@@ -596,22 +596,33 @@ type TableSizeRow struct {
 	Tree TableSize
 }
 
-// relationSizesSelect is TableSizes' and MaterializedViewSizes' read of
-// every relation's sizes, given its relkind list and ready for a filter's
-// " AND …" terms. A relation dropped mid-read sizes as NULL, read as 0.
-const relationSizesSelect = `SELECT c.oid, n.nspname::pg_catalog.text, c.relname::pg_catalog.text,
-	COALESCE(pg_catalog.pg_table_size(c.oid), 0), COALESCE(pg_catalog.pg_indexes_size(c.oid), 0),
-	COALESCE(pg_catalog.pg_total_relation_size(c.oid), 0), c.reltuples::pg_catalog.int8,
+// relationSizesQuery is TableSizes' and MaterializedViewSizes' read, a format
+// taking the relkind list with a filter's " AND …" terms after it. A relation
+// dropped mid-read sizes as NULL, read as 0. The partition trees are summed over the partitioned
+// ones alone and joined: a LATERAL per relation runs for every table, and past
+// some 4,000 its estimate has the server spend seconds compiling the statement
+// (jit_above_cost).
+const relationSizesQuery = `WITH rel AS MATERIALIZED (
+	SELECT c.oid, n.nspname, c.relname, c.relkind, c.reltuples
+	FROM pg_catalog.pg_class c
+	JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+	WHERE c.relkind IN %s
+)
+SELECT r.oid, r.nspname::pg_catalog.text, r.relname::pg_catalog.text,
+	COALESCE(pg_catalog.pg_table_size(r.oid), 0), COALESCE(pg_catalog.pg_indexes_size(r.oid), 0),
+	COALESCE(pg_catalog.pg_total_relation_size(r.oid), 0), r.reltuples::pg_catalog.int8,
 	COALESCE(t.data, 0), COALESCE(t.indexes, 0), COALESCE(t.total, 0)
-FROM pg_catalog.pg_class c
-JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-LEFT JOIN LATERAL (
-	SELECT pg_catalog.sum(pg_catalog.pg_table_size(p.relid))::pg_catalog.int8 AS data,
+FROM rel r
+LEFT JOIN (
+	SELECT q.oid, pg_catalog.sum(pg_catalog.pg_table_size(p.relid))::pg_catalog.int8 AS data,
 		pg_catalog.sum(pg_catalog.pg_indexes_size(p.relid))::pg_catalog.int8 AS indexes,
 		pg_catalog.sum(pg_catalog.pg_total_relation_size(p.relid))::pg_catalog.int8 AS total
-	FROM pg_catalog.pg_partition_tree(c.oid) p
-) t ON c.relkind = 'p'
-WHERE c.relkind IN `
+	FROM rel q
+	CROSS JOIN LATERAL pg_catalog.pg_partition_tree(q.oid) p
+	WHERE q.relkind = 'p'
+	GROUP BY q.oid
+) t ON t.oid = r.oid
+ORDER BY r.nspname, r.relname`
 
 // TableSizes reads the size on disk of every table f keeps — Tables'
 // relations, partitions included — in schema and name order: Size for a
@@ -640,6 +651,5 @@ func (d *Database) relationSizes(ctx context.Context, f ObjectFilter, kinds, wha
 		err := scan(&r.OID, &r.Schema, &r.Name, &r.Data, &r.Indexes, &r.Total, &r.RowEstimate,
 			&r.Tree.Data, &r.Tree.Indexes, &r.Tree.Total)
 		return &r, err
-	}, relationSizesSelect+kinds+where+`
-ORDER BY n.nspname, c.relname`, args...)
+	}, fmt.Sprintf(relationSizesQuery, kinds+where), args...)
 }
