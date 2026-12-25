@@ -151,23 +151,25 @@ func (l *ServerLog) Parser(f LogFormat) (*LogParser, error) {
 
 // serverLogQuery reads the settings and the privileges. A setting the role
 // may not read has no pg_settings row, so the read never fails on
-// privileges.
-const serverLogQuery = `SELECT COALESCE(c.setting = 'on', false), COALESCE(d.setting, ''),
-	COALESCE(dir.setting, ''), COALESCE(fn.setting, ''), dir.name IS NULL,
-	COALESCE(p.setting, ''), COALESCE(tz.setting, ''), COALESCE(m.setting, ''),
+// privileges. pg_settings is read once, as in cronQuery.
+const serverLogQuery = `SELECT COALESCE(s.collector = 'on', false), COALESCE(s.dest, ''),
+	COALESCE(s.dir, ''), COALESCE(s.file, ''), s.dir IS NULL,
+	COALESCE(s.prefix, ''), COALESCE(s.tz, ''), COALESCE(s.messages, ''),
 	pg_catalog.has_function_privilege('pg_catalog.pg_ls_logdir()', 'EXECUTE'),
 	pg_catalog.has_function_privilege('pg_catalog.pg_current_logfile(pg_catalog.text)', 'EXECUTE'),
 	pg_catalog.has_function_privilege('pg_catalog.pg_read_binary_file(pg_catalog.text, bigint, bigint, boolean)', 'EXECUTE')
 		AND pg_catalog.has_function_privilege('pg_catalog.pg_stat_file(pg_catalog.text, boolean)', 'EXECUTE'),
 	pg_catalog.has_function_privilege('pg_catalog.pg_rotate_logfile()', 'EXECUTE')
 FROM (SELECT 1) AS one
-LEFT JOIN pg_catalog.pg_settings c ON c.name = 'logging_collector'
-LEFT JOIN pg_catalog.pg_settings d ON d.name = 'log_destination'
-LEFT JOIN pg_catalog.pg_settings dir ON dir.name = 'log_directory'
-LEFT JOIN pg_catalog.pg_settings fn ON fn.name = 'log_filename'
-LEFT JOIN pg_catalog.pg_settings p ON p.name = 'log_line_prefix'
-LEFT JOIN pg_catalog.pg_settings tz ON tz.name = 'log_timezone'
-LEFT JOIN pg_catalog.pg_settings m ON m.name = 'lc_messages'`
+CROSS JOIN (SELECT
+	pg_catalog.max(v.setting) FILTER (WHERE v.name = 'logging_collector') AS collector,
+	pg_catalog.max(v.setting) FILTER (WHERE v.name = 'log_destination') AS dest,
+	pg_catalog.max(v.setting) FILTER (WHERE v.name = 'log_directory') AS dir,
+	pg_catalog.max(v.setting) FILTER (WHERE v.name = 'log_filename') AS file,
+	pg_catalog.max(v.setting) FILTER (WHERE v.name = 'log_line_prefix') AS prefix,
+	pg_catalog.max(v.setting) FILTER (WHERE v.name = 'log_timezone') AS tz,
+	pg_catalog.max(v.setting) FILTER (WHERE v.name = 'lc_messages') AS messages
+	FROM pg_catalog.pg_settings v) AS s`
 
 // currentLogFilesQuery names the current file of each format, in LogFormat
 // order. It is sent only to a role allowed to call pg_current_logfile: the

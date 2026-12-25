@@ -139,12 +139,14 @@ func (c *Cron) refuse() error {
 // cronQuery reads the extension, the role's privileges on it and the
 // module's settings. The settings are pg_settings rows only when the module
 // is loaded and the role may see them; the privileges are asked by OID, as a
-// name ('cron.job') is resolved under the schema's USAGE check.
+// name ('cron.job') is resolved under the schema's USAGE check. pg_settings is
+// read once: a join of it per setting is estimated at five rows each, and seven
+// took the read past jit_above_cost, a second of compiling on every connection.
 const cronQuery = `SELECT x.oid IS NOT NULL, COALESCE(x.extversion, ''),
 	pg_catalog.pg_has_role('pg_read_all_settings', 'USAGE'),
-	dn.name IS NOT NULL, COALESCE(dn.setting, ''), COALESCE(tz.setting, ''), COALESCE(mr.setting, ''),
-	COALESCE(bw.setting = 'on', false), COALESCE(lr.setting = 'on', false), COALESCE(ls.setting = 'on', false),
-	COALESCE(h.setting, ''),
+	s.dbname IS NOT NULL, COALESCE(s.dbname, ''), COALESCE(s.tz, ''), COALESCE(s.maxjobs, ''),
+	COALESCE(s.workers = 'on', false), COALESCE(s.logrun = 'on', false), COALESCE(s.logstmt = 'on', false),
+	COALESCE(s.host, ''),
 	COALESCE(pg_catalog.has_schema_privilege(n.oid, 'USAGE'), false),
 	COALESCE((SELECT pg_catalog.bool_or(pg_catalog.has_function_privilege(f.oid, 'EXECUTE'))
 		FROM pg_catalog.pg_proc f WHERE f.proname = 'schedule_in_database' AND f.pronamespace = n.oid), false),
@@ -153,13 +155,15 @@ const cronQuery = `SELECT x.oid IS NOT NULL, COALESCE(x.extversion, ''),
 FROM (SELECT 1) AS one
 LEFT JOIN pg_catalog.pg_extension x ON x.extname = 'pg_cron'
 LEFT JOIN pg_catalog.pg_namespace n ON n.nspname = 'cron' AND x.oid IS NOT NULL
-LEFT JOIN pg_catalog.pg_settings dn ON dn.name = 'cron.database_name'
-LEFT JOIN pg_catalog.pg_settings tz ON tz.name = 'cron.timezone'
-LEFT JOIN pg_catalog.pg_settings mr ON mr.name = 'cron.max_running_jobs'
-LEFT JOIN pg_catalog.pg_settings bw ON bw.name = 'cron.use_background_workers'
-LEFT JOIN pg_catalog.pg_settings lr ON lr.name = 'cron.log_run'
-LEFT JOIN pg_catalog.pg_settings ls ON ls.name = 'cron.log_statement'
-LEFT JOIN pg_catalog.pg_settings h ON h.name = 'cron.host'`
+CROSS JOIN (SELECT
+	pg_catalog.max(v.setting) FILTER (WHERE v.name = 'cron.database_name') AS dbname,
+	pg_catalog.max(v.setting) FILTER (WHERE v.name = 'cron.timezone') AS tz,
+	pg_catalog.max(v.setting) FILTER (WHERE v.name = 'cron.max_running_jobs') AS maxjobs,
+	pg_catalog.max(v.setting) FILTER (WHERE v.name = 'cron.use_background_workers') AS workers,
+	pg_catalog.max(v.setting) FILTER (WHERE v.name = 'cron.log_run') AS logrun,
+	pg_catalog.max(v.setting) FILTER (WHERE v.name = 'cron.log_statement') AS logstmt,
+	pg_catalog.max(v.setting) FILTER (WHERE v.name = 'cron.host') AS host
+	FROM pg_catalog.pg_settings v) AS s`
 
 // Cron reads whether pg_cron is installed in this database, how the
 // scheduler is set up, and what the connected role may do with it. A
