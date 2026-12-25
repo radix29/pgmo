@@ -21,7 +21,7 @@ var serverLogTypes = types(one(pgtype.BoolOID), txt(3), one(pgtype.BoolOID), txt
 // out); a collector that is off is reported by Available, not by the read.
 func TestServerLogSetup(t *testing.T) {
 	f := pgmotest.New(t)
-	f.On("pg_settings c", rowsOf(serverLogTypes,
+	f.On("pg_catalog.pg_rotate_logfile()', 'EXECUTE'", rowsOf(serverLogTypes,
 		[]any{true, "jsonlog, syslog,stderr", "log", "postgresql-%a.log", false, "%m [%p] ", "Europe/Berlin", "C",
 			true, true, true, false}))
 	f.On("SELECT ARRAY[", rowsOf(types(one(pgtype.TextArrayOID)), []any{[]string{"log/postgresql-Sun.log", "", "log/postgresql-Sun.json"}}))
@@ -46,7 +46,7 @@ func TestServerLogSetup(t *testing.T) {
 	// A role that may not call pg_current_logfile is not sent it: the
 	// server would refuse the statement, whatever guards the call.
 	off := pgmotest.New(t)
-	off.On("pg_settings c", rowsOf(serverLogTypes,
+	off.On("pg_catalog.pg_rotate_logfile()', 'EXECUTE'", rowsOf(serverLogTypes,
 		[]any{false, "stderr", "", "", true, "", "UTC", "", false, false, false, false}))
 	l, err = off.Server().ServerLog(t.Context())
 	if err != nil {
@@ -177,7 +177,7 @@ func TestLogFileRead(t *testing.T) {
 // and the current files as handles.
 func TestServerLogFileChoice(t *testing.T) {
 	f := pgmotest.New(t)
-	f.On("pg_settings c", rowsOf(serverLogTypes,
+	f.On("pg_catalog.pg_rotate_logfile()', 'EXECUTE'", rowsOf(serverLogTypes,
 		[]any{true, "stderr,jsonlog", "log", "p-%a.log", false, "%m ", "UTC", "C", false, true, true, false}))
 	f.On("SELECT ARRAY[", rowsOf(types(one(pgtype.TextArrayOID)), []any{[]string{"log/p-Mon.log", "", "log/p-Mon.json"}}))
 	l, err := f.Server().ServerLog(t.Context())
