@@ -21,6 +21,7 @@ package pgmo
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/radix29/pgmo/pgsql"
 )
@@ -143,6 +144,26 @@ func (st *Setting) Server() *Server { return st.server }
 // elements, unquoted; any other the one Value (ParameterSetting.Values).
 func (st *Setting) Values() []string {
 	return ParameterSetting{Name: st.Name, Value: st.Value}.Values()
+}
+
+// AllowedValues describes the values the parameter takes: "on, off", an
+// enum's values, or a number's bounds with their unit ("16 to 1073741823
+// (8kB)"). It is "" for a string parameter, which the server bounds only by
+// its own check.
+func (st *Setting) AllowedValues() string {
+	switch st.Type {
+	case SettingBool:
+		return "on, off"
+	case SettingEnum:
+		return strings.Join(st.EnumValues, ", ")
+	case SettingInteger, SettingReal:
+		text := st.Min + " to " + st.Max
+		if st.Unit != "" {
+			text += " (" + st.Unit + ")"
+		}
+		return text
+	}
+	return ""
 }
 
 // settingNameColumn is a parameter's name folded as the server compares

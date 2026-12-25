@@ -169,3 +169,20 @@ func TestFileSettings(t *testing.T) {
 		t.Errorf("not in the server's order:\n%s", last.Text)
 	}
 }
+
+func TestSettingAllowedValues(t *testing.T) {
+	for _, c := range []struct {
+		st   pgmo.Setting
+		want string
+	}{
+		{pgmo.Setting{Type: pgmo.SettingBool}, "on, off"},
+		{pgmo.Setting{Type: pgmo.SettingEnum, EnumValues: []string{"minimal", "replica", "logical"}}, "minimal, replica, logical"},
+		{pgmo.Setting{Type: pgmo.SettingInteger, Min: "16", Max: "1073741823", Unit: "8kB"}, "16 to 1073741823 (8kB)"},
+		{pgmo.Setting{Type: pgmo.SettingReal, Min: "0", Max: "1"}, "0 to 1"},
+		{pgmo.Setting{Type: pgmo.SettingString}, ""},
+	} {
+		if got := c.st.AllowedValues(); got != c.want {
+			t.Errorf("%s: AllowedValues = %q, want %q", c.st.Type, got, c.want)
+		}
+	}
+}
