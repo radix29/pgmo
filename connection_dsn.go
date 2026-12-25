@@ -73,7 +73,8 @@ var connectionKeywords = []string{
 // connection string, password and all; its (redacted) text and its cause are.
 //
 // A context ending mid-statement sends a cancel request and keeps the
-// session (UseCancelRequests), on every connection built from the result.
+// session (UseCancelRequests), on every connection built from the result, and
+// each speaks UTF-8 (UseUTF8).
 //
 // The returned error is prefixed "pgmo: connection options: " and wraps
 // ErrInvalidRequest.
@@ -91,6 +92,7 @@ func (o ConnectionOptions) poolConfig() (*pgxpool.Config, error) {
 	}
 	UseCancelRequests(&cfg.ConnConfig.Config)
 	UseNoticeRouting(&cfg.ConnConfig.Config)
+	UseUTF8(&cfg.ConnConfig.Config)
 	if cfg.ConnConfig.RuntimeParams["application_name"] == "" {
 		cfg.ConnConfig.RuntimeParams["application_name"] = defaultApplicationName
 	}

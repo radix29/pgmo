@@ -393,6 +393,19 @@ the statement's context ends (`TestHoldIsCancelledAsOnAConnection`).
 kept) and inside a transaction (status `'E'`, rollback works) — green on
 pg15–pg18, and fails with `UseCancelRequests` removed from `poolConfig`.
 
+### Client encoding
+
+`UseUTF8(*pgconn.Config)` (`client_encoding.go`) asks for `client_encoding =
+UTF8` at startup, so the server converts a database of another encoding; pgx
+sets none, and the server then speaks the database's own, whose bytes a Go
+string holds as they come (2026-12-25: a LATIN1 database's names were not
+found, and text written was stored as other text). `poolConfig` calls it; a
+caller's own pool opts in, as with `UseCancelRequests`. A `client_encoding` the
+caller names is kept. In a SQL_ASCII database the hook sets it back to
+SQL_ASCII: the server cannot convert there and refuses to send a value that is
+no UTF-8, which would fail a whole listing. Tests: `TestClientEncoding`,
+`TestUseUTF8KeepsAfterConnect`, `TestLiveClientEncoding` (pg15–pg18).
+
 ### Name resolution (`search_path`)
 
 Landed P2.2.4. pgmo never sets or trusts the session's `search_path` — it is
