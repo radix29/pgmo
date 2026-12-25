@@ -589,6 +589,11 @@ type TableSizeRow struct {
 	// the last VACUUM, ANALYZE or CREATE INDEX, -1 when none has run yet. It
 	// costs the read nothing, so a size listing can rank by rows too.
 	RowEstimate int64
+
+	// Tree is a partitioned table's whole partition tree, itself included
+	// (pg_partition_tree), its own TableSize being 0. Zero for any other
+	// relation.
+	Tree TableSize
 }
 
 // relationSizesSelect is TableSizes' and MaterializedViewSizes' read of
@@ -596,16 +601,24 @@ type TableSizeRow struct {
 // " AND …" terms. A relation dropped mid-read sizes as NULL, read as 0.
 const relationSizesSelect = `SELECT c.oid, n.nspname::pg_catalog.text, c.relname::pg_catalog.text,
 	COALESCE(pg_catalog.pg_table_size(c.oid), 0), COALESCE(pg_catalog.pg_indexes_size(c.oid), 0),
-	COALESCE(pg_catalog.pg_total_relation_size(c.oid), 0), c.reltuples::pg_catalog.int8
+	COALESCE(pg_catalog.pg_total_relation_size(c.oid), 0), c.reltuples::pg_catalog.int8,
+	COALESCE(t.data, 0), COALESCE(t.indexes, 0), COALESCE(t.total, 0)
 FROM pg_catalog.pg_class c
 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+LEFT JOIN LATERAL (
+	SELECT pg_catalog.sum(pg_catalog.pg_table_size(p.relid))::pg_catalog.int8 AS data,
+		pg_catalog.sum(pg_catalog.pg_indexes_size(p.relid))::pg_catalog.int8 AS indexes,
+		pg_catalog.sum(pg_catalog.pg_total_relation_size(p.relid))::pg_catalog.int8 AS total
+	FROM pg_catalog.pg_partition_tree(c.oid) p
+) t ON c.relkind = 'p'
 WHERE c.relkind IN `
 
 // TableSizes reads the size on disk of every table f keeps — Tables'
 // relations, partitions included — in schema and name order: Size for a
 // whole listing in one round trip rather than one per table. As Size, a
-// partitioned table's own size is 0, and the server stats each file on
-// every call. Any role may read it; f compares as Tables' does.
+// partitioned table's own size is 0 — its row's Tree sums its partitions —
+// and the server stats each file on every call. Any role may read it; f
+// compares as Tables' does.
 func (d *Database) TableSizes(ctx context.Context, f ObjectFilter) ([]*TableSizeRow, error) {
 	return d.relationSizes(ctx, f, "('r', 'p')", "table")
 }
@@ -624,7 +637,8 @@ func (d *Database) relationSizes(ctx context.Context, f ObjectFilter, kinds, wha
 	}
 	return scanRows(ctx, q, fmt.Sprintf("read %s sizes of database %q", what, d.Name), func(scan func(...any) error) (*TableSizeRow, error) {
 		var r TableSizeRow
-		err := scan(&r.OID, &r.Schema, &r.Name, &r.Data, &r.Indexes, &r.Total, &r.RowEstimate)
+		err := scan(&r.OID, &r.Schema, &r.Name, &r.Data, &r.Indexes, &r.Total, &r.RowEstimate,
+			&r.Tree.Data, &r.Tree.Indexes, &r.Tree.Total)
 		return &r, err
 	}, relationSizesSelect+kinds+where+`
 ORDER BY n.nspname, c.relname`, args...)
