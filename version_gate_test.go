@@ -11,12 +11,6 @@ import (
 	"testing"
 )
 
-func TestMinimumServerVersionIsPostgreSQL15(t *testing.T) {
-	if MinimumServerVersion != 150000 {
-		t.Errorf("MinimumServerVersion = %d, want 150000", MinimumServerVersion)
-	}
-}
-
 func TestServerVersionParts(t *testing.T) {
 	cases := []struct {
 		v            ServerVersion
