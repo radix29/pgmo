@@ -870,6 +870,7 @@ var sweepMustCall = []string{
 	"Database.Publications",
 	"Database.PublicationByName",
 	"Publication.Tables",
+	"Publication.ExceptTables",
 	"Publication.PublishedTables",
 	"Publication.Schemas",
 	"Server.Subscriptions",

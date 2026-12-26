@@ -2644,6 +2644,13 @@ func sweepLogicalReplication(sw *sweep, db *Database) {
 		}
 		return err
 	})
+	sw.call("Publication.ExceptTables(sweep_repl_pub)", func(ctx context.Context) error {
+		ts, err := db.PublicationRef("sweep_repl_pub").ExceptTables(ctx)
+		if err == nil && len(ts) != 0 {
+			err = fmt.Errorf("tables %s", dumpPublicationTables(ts))
+		}
+		return err
+	})
 	sw.call("Publication.PublishedTables(sweep_repl_schema_pub)", func(ctx context.Context) error {
 		ts, err := db.PublicationRef("sweep_repl_schema_pub").PublishedTables(ctx)
 		if err == nil && !slices.ContainsFunc(ts, func(t *PublicationTable) bool {

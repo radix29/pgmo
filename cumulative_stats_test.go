@@ -237,8 +237,8 @@ func TestProgressFillsEveryKind(t *testing.T) {
 	other.On("pg_stat_progress_create_index", rowsOf(types(targetTypes, one(pgtype.OIDOID), txt(3), i8(2), one(pgtype.Int4OID), i8(6)),
 		slices.Concat(target, []any{uint32(16402), "t_pkey", "REINDEX", "building index", int64(1), int64(2), int32(43),
 			int64(3), int64(4), int64(5), int64(6), int64(7), int64(8)})))
-	other.On("pg_stat_progress_cluster", rowsOf(types(targetTypes, txt(2), one(pgtype.OIDOID), i8(5)),
-		slices.Concat(target, []any{"VACUUM FULL", "writing new heap", uint32(0), int64(1), int64(2), int64(3), int64(4), int64(5)})))
+	other.On("pg_stat_progress_repack", rowsOf(types(targetTypes, txt(2), one(pgtype.OIDOID), i8(6)),
+		slices.Concat(target, []any{"REPACK", "catch-up", uint32(0), int64(1), int64(2), int64(3), int64(4), int64(5), int64(6)})))
 	other.On("pg_stat_progress_copy", rowsOf(types(targetTypes, txt(2), i8(5)),
 		slices.Concat(target, []any{"COPY FROM", "PIPE", int64(1), int64(2), int64(3), int64(4), int64(5)})))
 	other.On("pg_stat_progress_basebackup", rowsOf(types(one(pgtype.Int4OID), txt(1), i8(4), one(pgtype.BoolOID)),
@@ -264,8 +264,8 @@ func TestProgressFillsEveryKind(t *testing.T) {
 		BlocksTotal: 3, BlocksDone: 4, TuplesTotal: 5, TuplesDone: 6, PartitionsTotal: 7, PartitionsDone: 8}) {
 		t.Errorf("create index = %+v", p.CreateIndex)
 	}
-	if len(p.Cluster) != 1 || *p.Cluster[0] != (pgmo.ClusterProgress{ProgressTarget: pt, Command: "VACUUM FULL", Phase: "writing new heap",
-		HeapTuplesScanned: 1, HeapTuplesWritten: 2, HeapBlocksTotal: 3, HeapBlocksScanned: 4, IndexRebuildCount: 5}) {
+	if len(p.Cluster) != 1 || *p.Cluster[0] != (pgmo.ClusterProgress{ProgressTarget: pt, Command: "REPACK", Phase: "catch-up",
+		HeapTuplesScanned: 1, HeapTuplesWritten: 2, HeapTuplesDeleted: 3, HeapBlocksTotal: 4, HeapBlocksScanned: 5, IndexRebuildCount: 6}) {
 		t.Errorf("cluster = %+v", p.Cluster)
 	}
 	if len(p.Copy) != 1 || *p.Copy[0] != (pgmo.CopyProgress{ProgressTarget: pt, Command: "COPY FROM", Type: "PIPE",

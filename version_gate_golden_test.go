@@ -32,7 +32,7 @@ var updateGolden = flag.Bool("updategolden", false, "rewrite the version-gate go
 
 // goldenVersions are the releases each query is rendered at: the floor to
 // the newest pgmo knows.
-var goldenVersions = []ServerVersion{PostgreSQL15, PostgreSQL16, PostgreSQL17, PostgreSQL18}
+var goldenVersions = []ServerVersion{PostgreSQL15, PostgreSQL16, PostgreSQL17, PostgreSQL18, PostgreSQL19}
 
 // goldenQuery is one gated statement builder, rendered per release.
 //
@@ -135,6 +135,27 @@ var goldenQueries = []goldenQuery{
 		render:    publicationsSelect,
 	},
 	{
+		name:      "publication_tables",
+		relations: []string{"pg_publication_rel"},
+		render:    func(num int) string { return publicationTablesSelect(num, false) },
+	},
+	{
+		name:      "publication_except_tables",
+		relations: []string{"pg_publication_rel"},
+		render:    func(num int) string { return publicationTablesSelect(num, true) },
+	},
+	{
+		name:      "table_publications",
+		relations: []string{"pg_publication_rel", "pg_publication"},
+		columns:   []string{"prexcept", "puballsequences"},
+		render:    tablePublicationsSelect,
+	},
+	{
+		name:      "foreign_data_wrappers",
+		relations: []string{"pg_foreign_data_wrapper"},
+		render:    foreignDataWrapperSelect,
+	},
+	{
 		name:      "subscriptions",
 		relations: []string{"pg_subscription"},
 		render:    func(num int) string { return subscriptionsSelect(num, true) },
@@ -173,6 +194,11 @@ var goldenQueries = []goldenQuery{
 		name:      "analyze_progress",
 		relations: []string{"pg_stat_progress_analyze"},
 		render:    analyzeProgressSelect,
+	},
+	{
+		name:      "cluster_progress",
+		relations: []string{"pg_stat_progress_repack"},
+		render:    clusterProgressSelect,
 	},
 	{
 		name:      "copy_progress",
