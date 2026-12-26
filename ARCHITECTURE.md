@@ -1670,7 +1670,7 @@ a `pg_class` row of kind `r` or `p` — partitions included — read through
 
 | Field | Source |
 |---|---|
-| `Origin` | `originColumns` over `pg_class`: temporary tables (`pg_temp_N`) are `IsSystem` |
+| `Origin` | `originJoinColumns` over `pg_class`: temporary tables (`pg_temp_N`) are `IsSystem` |
 | `OID`, `Schema`, `Name`, `Owner` | `oid`, `nspname`, `relname`, `pg_get_userbyid(relowner)` |
 | `Kind` | `relkind` as `RelationKind` (every code, `String()` as psql names it; reused by P4.5/P4.12) |
 | `Persistence` | `relpersistence`: permanent, `UNLOGGED`, `TEMPORARY` |
@@ -1682,7 +1682,14 @@ a `pg_class` row of kind `r` or `p` — partitions included — read through
 | `ReplicaIdentity` | `relreplident`; `ReplicaIdentityIndex` is the index with `Index.ReplicaIdentity` (`indisreplident`) |
 | `RowEstimate` | `reltuples::bigint`; -1 never vacuumed or analyzed |
 | `Privileges`, `PrivilegesDefault` | `aclexplode(COALESCE(relacl, acldefault('r', relowner)))`, `relacl IS NULL` |
-| `Comment` | `obj_description(oid, 'pg_class')` |
+| `Comment` | `pg_description`, joined (`classCommentJoin`) |
+
+The listing (`tableListSelect`) reads the parents through one grouped join
+(`tableParentsJoin`) and by name (`tableSelect`) through a subquery, which a
+grouped read of all of `pg_inherits` would make slower. With a subquery per row
+for the extension, the comment and the parents, 30,000 tables took 5.1 s on pg15
+and pg18, half of it JIT (§ Routines); joined, 0.8 s, estimated at 30,000 rather
+than 829,000.
 
 The parts are read on demand, one statement each keyed by the OID bound as
 `$1`; a `TableRef` (OID 0) is refused with `ErrHandleNotLoaded` before

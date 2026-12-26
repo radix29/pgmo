@@ -193,7 +193,7 @@ func viewOption(name, typ string) string {
 // list: identity, owner, origin and definition.
 var relationHead = `SELECT c.oid, n.nspname::pg_catalog.text, c.relname::pg_catalog.text,
 	pg_catalog.pg_get_userbyid(c.relowner)::pg_catalog.text,
-	` + originColumns("n.nspname", catalogClass, "c.oid") + `,
+	` + originJoinColumns("n.nspname") + `,
 	COALESCE(pg_catalog.pg_get_viewdef(c.oid), ''),`
 
 // relationTail is the end of a view's or materialized view's select list —
@@ -201,9 +201,11 @@ var relationHead = `SELECT c.oid, n.nspname::pg_catalog.text, c.relname::pg_cata
 var relationTail = `
 	c.relacl IS NULL,
 	` + aclColumns("p") + `,
-	COALESCE(pg_catalog.obj_description(c.oid, 'pg_class'), '')
+	COALESCE(ds.description, '')
 FROM pg_catalog.pg_class c
-JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace`
+JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+` + originJoin(catalogClass, "c.oid") + `
+` + classCommentJoin
 
 // relationACL is the ACL lateral of the relation c.
 var relationACL = aclLateral("COALESCE(c.relacl, pg_catalog.acldefault('r', c.relowner))", "p")
