@@ -2765,6 +2765,13 @@ func sweepStatistics(sw *sweep, db *Database) {
 		}
 		return err
 	})
+	sw.call("Server.LockStats(rows)", func(ctx context.Context) error {
+		ls, err := sw.srv.LockStats(ctx)
+		if err == nil && !slices.ContainsFunc(ls, func(l *LockStats) bool { return l.LockType == "relation" && !l.StatsReset.IsZero() }) {
+			err = fmt.Errorf("%d rows, none for relation", len(ls))
+		}
+		return err
+	})
 	for label, read := range map[string]func(context.Context) error{
 		"Server.BgWriterStats(read)":     func(ctx context.Context) error { _, err := sw.srv.BgWriterStats(ctx); return err },
 		"Server.CheckpointerStats(read)": func(ctx context.Context) error { _, err := sw.srv.CheckpointerStats(ctx); return err },
@@ -2844,6 +2851,13 @@ func sweepStatistics(sw *sweep, db *Database) {
 		ts, err := db.TableStats(ctx, app)
 		if err == nil && !slices.ContainsFunc(ts, func(t *TableStats) bool { return t.Name == "child" && t.OID != 0 }) {
 			err = fmt.Errorf("%d rows, none for app.child", len(ts))
+		}
+		return err
+	})
+	sw.call("Database.AutovacuumScores(app)", func(ctx context.Context) error {
+		as, err := db.AutovacuumScores(ctx, app)
+		if err == nil && !slices.ContainsFunc(as, func(a *AutovacuumScore) bool { return a.Name == "child" && a.OID != 0 && a.Score > 0 }) {
+			err = fmt.Errorf("%d rows, none for app.child", len(as))
 		}
 		return err
 	})

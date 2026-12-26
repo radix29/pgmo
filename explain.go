@@ -75,6 +75,10 @@ type ExplainOptions struct {
 	Memory    bool
 	Serialize ExplainSerialize
 
+	// IO, with Analyze, reports the prefetching and the I/O requests of the
+	// nodes that read a relation as a stream. PostgreSQL 19 or later.
+	IO bool
+
 	// KeepEffects commits what the statement did under Analyze, instead of
 	// rolling it back. Without Analyze nothing is executed and it changes
 	// nothing.
@@ -95,6 +99,7 @@ func (o ExplainOptions) statement(num int, op string) (string, error) {
 		needsAnalyze("WAL", o.WAL),
 		needsAnalyze("Timing", o.Timing),
 		needsAnalyze("Serialize", o.Serialize != ExplainSerializeNone),
+		needsAnalyze("IO", o.IO),
 	} {
 		if check != nil {
 			return "", check
@@ -113,6 +118,9 @@ func (o ExplainOptions) statement(num int, op string) (string, error) {
 	}
 	if (o.Memory || o.Serialize != ExplainSerializeNone) && before(num, PostgreSQL17) {
 		return "", refusalf(ErrUnsupportedVersion, "pgmo: %s: Memory and Serialize need %s or later; the server is %s", op, PostgreSQL17, ServerVersion(num))
+	}
+	if o.IO && before(num, PostgreSQL19) {
+		return "", refusalf(ErrUnsupportedVersion, "pgmo: %s: IO needs %s or later; the server is %s", op, PostgreSQL19, ServerVersion(num))
 	}
 
 	var b strings.Builder
@@ -138,6 +146,9 @@ func (o ExplainOptions) statement(num int, op string) (string, error) {
 	if o.Serialize != ExplainSerializeNone {
 		b.WriteString(", SERIALIZE ")
 		b.WriteString(string(o.Serialize))
+	}
+	if o.IO {
+		b.WriteString(", IO true")
 	}
 	b.WriteString(")\n")
 	return b.String(), nil

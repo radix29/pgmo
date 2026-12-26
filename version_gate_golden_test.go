@@ -196,6 +196,21 @@ var goldenQueries = []goldenQuery{
 		render:    analyzeProgressSelect,
 	},
 	{
+		name:      "autovacuum_scores",
+		relations: []string{"pg_stat_autovacuum_scores"},
+		render:    autovacuumScoresSelect,
+	},
+	{
+		name:      "lock_stats",
+		relations: []string{"pg_stat_lock"},
+		render:    lockStatsSelect,
+	},
+	{
+		name:      "recovery_status",
+		relations: []string{"pg_stat_recovery"},
+		render:    recoveryStatusSelect,
+	},
+	{
 		name:      "cluster_progress",
 		relations: []string{"pg_stat_progress_repack"},
 		render:    clusterProgressSelect,

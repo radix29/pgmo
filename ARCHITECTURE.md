@@ -38,7 +38,7 @@ about every entry, both directions; it passes on pg15–pg19. The headlines:
 | 16 | `pg_stat_io`; `pg_auth_members.inherit_option`/`set_option`/`oid` and `GRANT … WITH INHERIT/SET`; `EXPLAIN (GENERIC_PLAN)`; `pg_create_subscription`, `pg_use_reserved_connections`; `daticurules`/`collicurules`; `pg_stat_all_tables.last_seq_scan`…, `pg_stat_all_indexes.last_idx_scan`, `pg_stat_database_conflicts.confl_active_logicalslot` |
 | 17 | `pg_stat_checkpointer`, and `pg_stat_bgwriter` loses its checkpoint and backend counters; `daticulocale`→`datlocale`, `colliculocale`→`colllocale`; builtin collation provider; `MERGE … RETURNING`; `EXPLAIN (SERIALIZE, MEMORY)`; `pg_maintain` and the MAINTAIN privilege; replication-slot failover columns; `pg_stat_progress_vacuum` sizes dead items in bytes (`num_dead_tuples`→`num_dead_item_ids`, `max_dead_tuples` gone) and reports index progress |
 | 18 | virtual generated columns; `pg_stat_io.op_bytes` → `read_bytes`/`write_bytes`/`extend_bytes`; `pg_stat_wal` loses its write/sync counters; `conenforced`/`conperiod`; `relallfrozen`; `pg_signal_autovacuum_worker`; default privileges on large objects; `delay_time` in vacuum and analyze progress; `pg_stat_all_tables.total_*_time`; `pg_stat_checkpointer.num_done`/`slru_written` |
-| 19 | `pg_stat_progress_repack`, over which `pg_stat_progress_cluster` is now a view; `pg_stat_subscription_stats.sync_error_count` → `sync_table_error_count`, plus `sync_seq_error_count` and `confl_update_deleted`; `puballsequences`, `pg_publication_rel.prexcept`; `subserver`, `subretaindeadtuples`, `submaxretention`, `subretentionactive`, `subwalrcvtimeout`; `fdwconnection`; `CREATE AGGREGATE (SUPPORT)`; wait event type `BufferPin` → `Buffer` |
+| 19 | `pg_stat_progress_repack`, over which `pg_stat_progress_cluster` is now a view; `pg_stat_subscription_stats.sync_error_count` → `sync_table_error_count`, plus `sync_seq_error_count` and `confl_update_deleted`; `puballsequences`, `pg_publication_rel.prexcept`; `subserver`, `subretaindeadtuples`, `submaxretention`, `subretentionactive`, `subwalrcvtimeout`; `fdwconnection`; `CREATE AGGREGATE (SUPPORT)`; wait event type `BufferPin` → `Buffer`; `pg_stat_lock`, `pg_stat_recovery`, `pg_stat_autovacuum_scores`; `REPACK`; `EXPLAIN (IO)` |
 | ext | `pg_stat_statements` 1.11 renames `blk_*_time` → `shared_blk_*_time` and adds `local_blk_*_time`, `jit_deform_*`, `stats_since`; 1.12 adds `wal_buffers_full`, `parallel_workers_*`; `jit_*` is 1.10, `*_exec_time` 1.8 |
 
 Ungated, though the plan listed them: `pg_stat_progress_copy` (14) and
@@ -1682,6 +1682,7 @@ a `pg_class` row of kind `r` or `p` — partitions included — read through
 | `Options` | `reloptions`, then the TOAST table's prefixed `toast.`, as `ParameterSetting`s |
 | `RowSecurity`, `ForceRowSecurity` | `relrowsecurity`, `relforcerowsecurity` |
 | `ReplicaIdentity` | `relreplident`; `ReplicaIdentityIndex` is the index with `Index.ReplicaIdentity` (`indisreplident`) |
+| `IdentityIndex` | `identityIndexJoin`: the index `relreplident` names is there, which `REPACK (CONCURRENTLY)` needs |
 | `RowEstimate` | `reltuples::bigint`; -1 never vacuumed or analyzed |
 | `Privileges`, `PrivilegesDefault` | `aclexplode(COALESCE(relacl, acldefault('r', relowner)))`, `relacl IS NULL` |
 | `Comment` | `pg_description`, joined (`classCommentJoin`) |
@@ -2952,7 +2953,9 @@ a poller reads outside `InTransaction`.
   `ErrUnsupportedVersion` on 15 before anything is sent — the builder renders
   `""` there), `BgWriterStats`, `CheckpointerStats` (`pg_stat_checkpointer`
   from 17, `pg_stat_bgwriter`'s checkpoint columns before: one type, the
-  same meaning on every release), `WALStats`, `ArchiverStats`.
+  same meaning on every release), `WALStats`, `ArchiverStats`,
+  and `LockStats` (`pg_stat_lock`: waits longer than `deadlock_timeout` that
+  got their lock; `ErrUnsupportedVersion` before 19).
 - **Per database, on `Database`** (the views show the reading database's
   relations only, so each reads in its own pool, with an `ObjectFilter`
   pushed into the query against `relationFilterColumns`): `TableStats`
@@ -2962,7 +2965,9 @@ a poller reads outside `InTransaction`.
   the index's), `SequenceStats` (`pg_statio_all_sequences`).
   `TupleCounts` sums `n_live_tup`/`n_dead_tup` over the database's tables
   (TOAST tables left out: their tuples are chunks, not rows) in one
-  aggregate — pgMS's ROWS chart (P8.4c2).
+  aggregate — pgMS's ROWS chart (P8.4c2). `AutovacuumScores`
+  (`pg_stat_autovacuum_scores`, 19) is autovacuum's queue, most urgent first;
+  `Table.AutovacuumScore` one table's row, `ErrNotFound` for a partitioned one.
 - **`Server.Progress` / `Database.Progress`** read the six
   `pg_stat_progress_*` views — six statements, not one snapshot — into
   `Progress{Vacuum, Analyze, CreateIndex, Cluster, Copy, BaseBackup}`.
@@ -3154,7 +3159,7 @@ no session-wide plan capture (`SET SHOWPLAN_XML`), it has a statement,
   …, TIMING …, SUMMARY …)` with **every** ungated boolean explicit, true or
   false, so the server's defaults — which move (18 turns `BUFFERS` on under
   `ANALYZE`) — do not: the zero value is a plain estimated plan everywhere.
-  The gated options (`GENERIC_PLAN` 16, `MEMORY` and `SERIALIZE` 17) are
+  The gated options (`GENERIC_PLAN` 16, `MEMORY` and `SERIALIZE` 17, `IO` 19) are
   sent only when set; an older server is refused `ErrUnsupportedVersion`,
   and combinations the server rejects (`WAL`/`TIMING`/`SERIALIZE` without
   `ANALYZE`, `GENERIC_PLAN` with it) `ErrInvalidRequest`, before anything
@@ -3246,6 +3251,10 @@ captured by `WithScript`, sent once, never retried, cancelled by `Close`:
   **`ReindexSchema`**; `ReindexOptions{Concurrently, Tablespace}` →
   `REINDEX (TABLESPACE t) TABLE CONCURRENTLY x`.
 - **`Database.Cluster`** (`CLUSTER`: every relation clustered before).
+- **`Database.Repack(ctx, RepackOptions)`** (`REPACK`, 19;
+  `ErrUnsupportedVersion` before): every relation the role maintains, or with
+  `UsingIndex` those clustered before. `Analyze`, `Concurrently` and `Index`
+  are for one relation: `Table.Repack`, `MaterializedView.Repack`.
 - Handle forms on **`Table`** and **`MaterializedView`**: `Vacuum`,
   `Analyze`, `Reindex` (`REINDEX TABLE`, which takes a materialized view),
   `ReindexIndex(name)` (the index in the relation's schema, through
@@ -3253,7 +3262,7 @@ captured by `WithScript`, sent once, never retried, cancelled by `Close`:
   reuses the marked index).
 - **Transactions.** Refused under `InTransaction` (`refuseInTx`): `VACUUM`,
   `REINDEX DATABASE/SYSTEM/SCHEMA`, any `REINDEX CONCURRENTLY`, `CLUSTER`
-  of the database. `ANALYZE`, `REINDEX` of a table or index and `CLUSTER`
+  of the database, `REPACK` of the database, with `ANALYZE` or `CONCURRENTLY`. `ANALYZE`, `REINDEX` of a table or index and `CLUSTER`
   of a table run inside — except on a partitioned table, which the server
   refuses (25001) and a name-only handle cannot tell.
 - `VERBOSE` is not offered: its report is INFO notices, which a write
@@ -3461,7 +3470,10 @@ on `Server`, one round trip each:
 
 - `RecoveryStatus` — `pg_is_in_recovery` and the WAL positions: a primary's
   `CurrentLSN`/`InsertLSN`/`FlushLSN`, a standby's `ReceiveLSN`/`ReplayLSN`,
-  `LastReplayTime`, `ReplayPauseState`; `ReplayDelay()` derives the time lag.
+  `LastReplayTime`, `ReplayPauseState`; `ReplayDelay()` derives the time lag. From 19 `pg_stat_recovery`'s
+  `PromoteTriggered`, `LastRecordLSN`, `ReplayTimeline`, `ReplayingLSN`,
+  `ReplayingTimeline` and `ChunkStartTime`, zero for a role without
+  `pg_read_all_stats`.
   Each of `pg_current_wal_*_lsn` and `pg_get_wal_replay_pause_state` fails on
   the other kind of server, so a `CASE` on `pg_is_in_recovery()` calls each
   only where it answers (all PUBLIC-executable on 15–18).

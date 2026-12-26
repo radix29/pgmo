@@ -447,7 +447,7 @@ func TestScriptTablePublications(t *testing.T) {
 		app.On(sequenceMatch, rowsOf(sequenceTypes))
 		app.On("FROM pg_catalog.pg_class c\nJOIN", rowsOf(tableTypes, []any{uint32(30001), "app", "kid", "own", false, "",
 			"r", "p", false, "", "", nil, nil, "", nil, false, false, int64(0), true,
-			nil, nil, nil, nil, "", "d", "", "", "heap", ""}))
+			nil, nil, nil, nil, "", "d", false, "", "", "heap", ""}))
 		app.On(match, rowsOf(types(txt(1), repeat(2, pgtype.BoolOID), one(pgtype.TextArrayOID), txt(1)),
 			[]any{"My pub", false, false, []string{"id", "My col"}, "(id > 0)"}, []any{"p", false, false, nil, ""}, []any{"x", true, true, nil, ""}))
 		app.On("AND pr.prexcept", rowsOf(publicationTableTypes,

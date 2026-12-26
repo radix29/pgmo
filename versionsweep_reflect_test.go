@@ -330,12 +330,15 @@ var sweepNotReads = map[string]string{
 	"Table.Reindex":                 "REINDEX TABLE",
 	"Table.ReindexIndex":            "REINDEX INDEX",
 	"Table.Cluster":                 "CLUSTER",
+	"Table.Repack":                  "REPACK",
+	"Database.Repack":               "REPACK",
 	"Table.Truncate":                "TRUNCATE",
 	"MaterializedView.Vacuum":       "VACUUM",
 	"MaterializedView.Analyze":      "ANALYZE",
 	"MaterializedView.Reindex":      "REINDEX TABLE",
 	"MaterializedView.ReindexIndex": "REINDEX INDEX",
 	"MaterializedView.Cluster":      "CLUSTER",
+	"MaterializedView.Repack":       "REPACK",
 }
 
 // sweepReaders maps every function that sends a read — calls one of
@@ -509,17 +512,20 @@ var sweepReaders = map[string]string{
 
 	// Cumulative statistics and progress (P6.2): the six progress views
 	// share one reader, driven through both forms.
-	"Server.DatabaseStats":     "Server.DatabaseStats",
-	"Server.IOStats":           "Server.IOStats",
-	"Server.BgWriterStats":     "Server.BgWriterStats",
-	"Server.CheckpointerStats": "Server.CheckpointerStats",
-	"Server.WALStats":          "Server.WALStats",
-	"Server.ArchiverStats":     "Server.ArchiverStats",
-	"Database.TableStats":      "Database.TableStats",
-	"Database.TupleCounts":     "Database.TupleCounts",
-	"Database.IndexStats":      "Database.IndexStats",
-	"Database.SequenceStats":   "Database.SequenceStats",
-	"readProgress":             "Server.Progress",
+	"Server.DatabaseStats":      "Server.DatabaseStats",
+	"Server.IOStats":            "Server.IOStats",
+	"Server.LockStats":          "Server.LockStats",
+	"Server.BgWriterStats":      "Server.BgWriterStats",
+	"Server.CheckpointerStats":  "Server.CheckpointerStats",
+	"Server.WALStats":           "Server.WALStats",
+	"Server.ArchiverStats":      "Server.ArchiverStats",
+	"Database.TableStats":       "Database.TableStats",
+	"Database.TupleCounts":      "Database.TupleCounts",
+	"Database.AutovacuumScores": "Database.AutovacuumScores",
+	"Table.AutovacuumScore":     "Table.AutovacuumScore",
+	"Database.IndexStats":       "Database.IndexStats",
+	"Database.SequenceStats":    "Database.SequenceStats",
+	"readProgress":              "Server.Progress",
 
 	// Physical replication (P14.1).
 	"Server.RecoveryStatus":        "Server.RecoveryStatus",
@@ -844,12 +850,15 @@ var sweepMustCall = []string{
 	// tables, indexes and sequences; IOStats is refused on 15.
 	"Server.DatabaseStats",
 	"Server.IOStats",
+	"Server.LockStats", // refused before 19
 	"Server.BgWriterStats",
 	"Server.CheckpointerStats",
 	"Server.WALStats",
 	"Server.ArchiverStats",
 	"Database.TableStats",
 	"Database.TupleCounts",
+	"Database.AutovacuumScores", // refused before 19
+	"Table.AutovacuumScore",
 	"Database.IndexStats",
 	"Database.SequenceStats",
 	"Server.Progress",
