@@ -428,6 +428,7 @@ func TestLiveVersionSweep(t *testing.T) {
 			sweepServerLog(sw)
 			sweepExplain(sw, db)
 			sweepMaintenanceChecks(sw, db)
+			sweepHealth(sw, db)
 			sweepCopy(sw, db)
 			sweepSettings(sw)
 			sw.checkCoverage()
@@ -3144,6 +3145,46 @@ func sweepMaintenanceChecks(sw *sweep, db *Database) {
 			return fmt.Errorf("%d relations: want app.child and its index child_parent", len(rels))
 		}
 		return nil
+	})
+}
+
+// sweepHealth asserts the health report's reads (health.go) on the fixture:
+// the reflective half has called each already.
+func sweepHealth(sw *sweep, db *Database) {
+	app := ObjectFilter{Schema: []TextCriterion{{Op: TextEquals, Value: "app"}}}
+	sw.call("Database.IndexInventory(app)", func(ctx context.Context) error {
+		all, err := db.IndexInventory(ctx, app)
+		if err == nil && !slices.ContainsFunc(all, func(x *IndexInfo) bool {
+			return x.Name == "child_parent" && x.Table == "child" && x.Method == "btree" && x.Valid && x.Shape != ""
+		}) {
+			err = fmt.Errorf("%d indexes: want app.child_parent", len(all))
+		}
+		return err
+	})
+	sw.call("Database.TableUpkeep(app)", func(ctx context.Context) error {
+		all, err := db.TableUpkeep(ctx, app)
+		if err == nil && !slices.ContainsFunc(all, func(u *TableUpkeep) bool {
+			return u.Name == "child" && u.VacuumThreshold >= 50 && u.AnalyzeThreshold >= 50 && u.FreezeMaxAge > 0
+		}) {
+			err = fmt.Errorf("%d tables: want app.child and its thresholds", len(all))
+		}
+		return err
+	})
+	sw.call("Database.ForeignKeySupport(app)", func(ctx context.Context) error {
+		all, err := db.ForeignKeySupport(ctx, app)
+		if err == nil && !slices.ContainsFunc(all, func(k *ForeignKeyInfo) bool {
+			return k.Table == "child" && k.Referenced.Name == "parent" && k.Indexed && len(k.Columns) > 0
+		}) {
+			err = fmt.Errorf("%d foreign keys: want app.child's, indexed", len(all))
+		}
+		return err
+	})
+	sw.call("Database.SequenceUsage(app)", func(ctx context.Context) error {
+		all, err := db.SequenceUsage(ctx, app)
+		if err == nil && len(all) == 0 {
+			err = fmt.Errorf("no sequences in app")
+		}
+		return err
 	})
 }
 

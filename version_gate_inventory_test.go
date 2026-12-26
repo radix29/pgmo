@@ -117,6 +117,10 @@ var catalogGates = []catalogGate{
 
 	// pg_class, pg_constraint.
 	{"pg_class", "relallfrozen", PostgreSQL18, 0, ""},
+
+	// pg_hba_file_rules: 16 reads included files, so names each line's.
+	{"pg_hba_file_rules", "file_name", PostgreSQL16, 0, ""},
+	{"pg_hba_file_rules", "rule_number", PostgreSQL16, 0, ""},
 	{"pg_constraint", "conenforced", PostgreSQL18, 0, ""},
 	{"pg_constraint", "conperiod", PostgreSQL18, 0, ""},
 

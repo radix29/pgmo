@@ -3319,6 +3319,34 @@ runs inside, the measures, the checks of a sound index and heap, and a
 reversed after the build — found as one row. `sweepMaintenanceChecks`
 (the plain role is refused all five: `sweepPrivileged`).
 
+### Health reads (`health.go`)
+
+The catalog as a health report asks for it: one read per question over the
+whole database or cluster, where the families' listings would need one per
+table. Each returns facts; what is too old or too many is the caller's
+(pgMS `internal/health`).
+
+- **`Database.IndexInventory`** → `IndexInfo`: every index's flags, constraint,
+  size (`relpages`), scans, and `Shape`, equal for two indexes that hold the
+  same entries in the same order. A partition's index names its topmost `Root`.
+- **`Database.TableUpkeep`** → `TableUpkeep`: primary key, dead and changed
+  rows, ages (the TOAST table's included), and the thresholds autovacuum
+  applies, worked out as `relation_needs_vacanalyze` does: the settings, the
+  table's own over them, 18's `autovacuum_vacuum_max_threshold` and unfrozen
+  share (`relallfrozen`).
+- **`Database.ForeignKeySupport`** → `ForeignKeyInfo`: `Indexed` when a valid,
+  not partial index has the referencing columns first, in any order.
+  `ParentOID` ties the copies the server keeps for partitions, on either side.
+- **`Database.SequenceUsage`** → `SequenceUsage`: the last value and the columns
+  it fills (owner or default); `Limit` is the nearer of its bound and theirs,
+  `Used` the share gone. `Hidden` where the role may not read it.
+- **`Server.DatabaseAges`**, **`PreparedTransactions`**, **`HBARules`** (a
+  superuser's; the file as on disk) and **`RolePasswords`** (a superuser's; the
+  kind of verifier, never the verifier).
+
+Tests: `TestTableUpkeepThresholds` offline, `TestLiveHealthReads` on
+pg15, pg18 and pg19, `sweepHealth` in the version sweep.
+
 ### COPY (`copy.go`, `copy_value.go`)
 
 Landed P6.7. gosmo's `BulkInsert` (bulk copy) and psql's `\copy`,

@@ -577,6 +577,16 @@ var sweepReaders = map[string]string{
 	"Database.CheckHeap":        "Database.CheckHeap",
 	"Database.StorageRelations": "Database.StorageRelations",
 
+	// The health report's reads (health.go).
+	"Database.IndexInventory":     "Database.IndexInventory",
+	"Database.TableUpkeep":        "Database.TableUpkeep",
+	"Database.ForeignKeySupport":  "Database.ForeignKeySupport",
+	"Database.SequenceUsage":      "Database.SequenceUsage",
+	"Server.DatabaseAges":         "Server.DatabaseAges",
+	"Server.PreparedTransactions": "Server.PreparedTransactions",
+	"Server.HBARules":             "Server.HBARules",
+	"Server.RolePasswords":        "Server.RolePasswords",
+
 	// COPY (P6.7): the columns a load writes, read by CopyColumns and
 	// CopyFrom alike, and the export both CopyTo and CopyQueryTo send.
 	"copyColumns":     "Database.CopyColumns",
@@ -928,6 +938,16 @@ var sweepMustCall = []string{
 	"Database.CheckHeap",
 	"Database.StorageRelations",
 
+	// The health report's reads (health.go).
+	"Database.IndexInventory",
+	"Database.TableUpkeep",
+	"Database.ForeignKeySupport",
+	"Database.SequenceUsage",
+	"Server.DatabaseAges",
+	"Server.PreparedTransactions",
+	"Server.HBARules",
+	"Server.RolePasswords",
+
 	// COPY (P6.7), by hand on the fixture's app.child: its columns, and its
 	// export and a query's in each format.
 	"Database.CopyColumns",
@@ -960,6 +980,9 @@ var sweepPrivileged = map[string]string{
 	"Database.CopyTo": "SELECT on the table (and USAGE on its schema)",
 
 	"Server.FileSettings": "pg_file_settings: superuser or a grant",
+
+	"Server.HBARules":      "pg_hba_file_rules: superuser or a grant",
+	"Server.RolePasswords": "pg_authid: superuser",
 }
 
 // sweepMethod is the "<type>.<method>" a sweep label begins with: the label

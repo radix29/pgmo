@@ -91,6 +91,25 @@ var goldenQueries = []goldenQuery{
 		columns:   []string{"colliculocale", "colllocale", "collicurules"},
 		render:    collationSelect,
 	},
+	// The health report's reads.
+	{
+		name:      "index_inventory",
+		relations: []string{"pg_stat_all_indexes"},
+		columns:   []string{"last_idx_scan"},
+		render:    indexInventorySelect,
+	},
+	{
+		name:      "table_upkeep",
+		relations: []string{"pg_class"},
+		columns:   []string{"relallfrozen"},
+		render:    tableUpkeepSelect,
+	},
+	{
+		name:      "hba_rules",
+		relations: []string{"pg_hba_file_rules"},
+		columns:   []string{"file_name"},
+		render:    hbaRulesSelect,
+	},
 	// The cumulative statistics reads (P6.2).
 	{
 		name:      "database_stats",
