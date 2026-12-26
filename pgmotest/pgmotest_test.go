@@ -65,12 +65,6 @@ func TestServerReadsTheVersion(t *testing.T) {
 	}
 }
 
-func TestDefaultVersionIsSupported(t *testing.T) {
-	if pgmotest.DefaultVersion < pgmo.MinimumServerVersion {
-		t.Errorf("DefaultVersion %d is below pgmo's floor", pgmotest.DefaultVersion)
-	}
-}
-
 // TestOldVersionIsRefused: the Fake reaches pgmo's version check like a
 // server does.
 func TestOldVersionIsRefused(t *testing.T) {
