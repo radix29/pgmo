@@ -45,9 +45,11 @@ const (
 )
 
 // ExplainOptions are EXPLAIN's options; FORMAT is always JSON. Every
-// boolean is sent explicitly, true or false, so the server's defaults —
-// which change across releases (BUFFERS is on with ANALYZE from 18) — do
-// not: the zero value is a plain estimated plan on every release.
+// boolean but an Analyze that is off is sent explicitly, true or false, so
+// the server's defaults — which change across releases (BUFFERS is on with
+// ANALYZE from 18) — do not: the zero value is a plain estimated plan on
+// every release, and one that takes hypopg's hypothetical indexes into
+// account, which "ANALYZE false" would leave out.
 type ExplainOptions struct {
 	// Analyze runs the statement and reports what each node actually did:
 	// rows, loops and, with Timing, time. The statement's effects are rolled
@@ -128,7 +130,11 @@ func (o ExplainOptions) statement(num int, op string) (string, error) {
 	flag := func(name string, on bool) {
 		fmt.Fprintf(&b, ", %s %t", name, on)
 	}
-	flag("ANALYZE", o.Analyze)
+	// Never "ANALYZE false": the hypopg extension takes the word alone for an
+	// EXPLAIN ANALYZE and leaves its hypothetical indexes out of the plan.
+	if o.Analyze {
+		flag("ANALYZE", true)
+	}
 	flag("VERBOSE", o.Verbose)
 	flag("BUFFERS", o.Buffers)
 	flag("SETTINGS", o.Settings)

@@ -3159,6 +3159,8 @@ no session-wide plan capture (`SET SHOWPLAN_XML`), it has a statement,
   …, TIMING …, SUMMARY …)` with **every** ungated boolean explicit, true or
   false, so the server's defaults — which move (18 turns `BUFFERS` on under
   `ANALYZE`) — do not: the zero value is a plain estimated plan everywhere.
+  `ANALYZE` alone is left out when off: `hypopg` takes the option's presence,
+  `ANALYZE false` too, for an analyzed plan and ignores its indexes.
   The gated options (`GENERIC_PLAN` 16, `MEMORY` and `SERIALIZE` 17, `IO` 19) are
   sent only when set; an older server is refused `ErrUnsupportedVersion`,
   and combinations the server rejects (`WAL`/`TIMING`/`SERIALIZE` without

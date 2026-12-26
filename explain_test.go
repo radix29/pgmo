@@ -18,7 +18,8 @@ import (
 // explainDoc is a minimal EXPLAIN (FORMAT JSON) document.
 const explainDoc = `[{"Plan": {"Node Type": "Result", "Startup Cost": 0.00, "Total Cost": 0.01, "Plan Rows": 1, "Plan Width": 4}}]`
 
-// Explain sends its options explicitly, the text as written over the simple
+// Explain sends its options explicitly but an ANALYZE that is off (hypopg
+// would take it for one that is on), the text as written over the simple
 // protocol, inside a transaction it rolls back — or commits for KeepEffects
 // — and parses what comes back.
 func TestExplainStatement(t *testing.T) {
@@ -30,7 +31,7 @@ func TestExplainStatement(t *testing.T) {
 		end  string
 	}{
 		{"estimated", pgmo.ExplainOptions{}, "SELECT 1",
-			"EXPLAIN (FORMAT JSON, ANALYZE false, VERBOSE false, BUFFERS false, SETTINGS false, WAL false, TIMING false, SUMMARY false)\n", "rollback"},
+			"EXPLAIN (FORMAT JSON, VERBOSE false, BUFFERS false, SETTINGS false, WAL false, TIMING false, SUMMARY false)\n", "rollback"},
 		{"analyzed", pgmo.ExplainOptions{Analyze: true, Buffers: true, Verbose: true, Settings: true, WAL: true, Timing: true, Summary: true}, "UPDATE t SET a = 1;",
 			"EXPLAIN (FORMAT JSON, ANALYZE true, VERBOSE true, BUFFERS true, SETTINGS true, WAL true, TIMING true, SUMMARY true)\n", "rollback"},
 		{"gated", pgmo.ExplainOptions{Analyze: true, Memory: true, Serialize: pgmo.ExplainSerializeText}, "-- note\nSELECT 1 /* x */ ; ;",
@@ -38,7 +39,7 @@ func TestExplainStatement(t *testing.T) {
 		{"kept", pgmo.ExplainOptions{Analyze: true, KeepEffects: true}, "DELETE FROM t",
 			"EXPLAIN (FORMAT JSON, ANALYZE true, VERBOSE false, BUFFERS false, SETTINGS false, WAL false, TIMING false, SUMMARY false)\n", "commit"},
 		{"kept, not analyzed", pgmo.ExplainOptions{KeepEffects: true}, "DELETE FROM t",
-			"EXPLAIN (FORMAT JSON, ANALYZE false, VERBOSE false, BUFFERS false, SETTINGS false, WAL false, TIMING false, SUMMARY false)\n", "rollback"},
+			"EXPLAIN (FORMAT JSON, VERBOSE false, BUFFERS false, SETTINGS false, WAL false, TIMING false, SUMMARY false)\n", "rollback"},
 	} {
 		f := pgmotest.New(t)
 		f.On("EXPLAIN", pgmotest.Rows([]any{explainDoc}))
