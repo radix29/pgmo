@@ -273,7 +273,9 @@ func (t *Table) on(ctx context.Context) (Querier, error) {
 }
 
 // tableParents reads the names of the parents of the table c, in
-// pg_inherits order, as two parallel arrays: schemas, then names.
+// pg_inherits order, as two parallel arrays: schemas, then names. It is two
+// subqueries per row: a listing as long as a database's tables takes
+// tableParentsJoin.
 const tableParents = `ARRAY(SELECT pn.nspname::pg_catalog.text FROM pg_catalog.pg_inherits i
 		JOIN pg_catalog.pg_class pc ON pc.oid = i.inhparent
 		JOIN pg_catalog.pg_namespace pn ON pn.oid = pc.relnamespace
@@ -282,25 +284,53 @@ const tableParents = `ARRAY(SELECT pn.nspname::pg_catalog.text FROM pg_catalog.p
 		JOIN pg_catalog.pg_class pc ON pc.oid = i.inhparent
 		WHERE i.inhrelid = c.oid ORDER BY i.inhseqno)`
 
+// tableParentsJoin is the LEFT JOIN giving every table c what tableParents
+// reads of one, under alias par: one grouped read of pg_inherits rather than
+// two subqueries per row, which the planner prices past jit_above_cost from
+// some thousands of tables (originJoin). A table with no parents reads NULLs.
+const tableParentsJoin = `
+LEFT JOIN (SELECT i.inhrelid,
+		pg_catalog.array_agg(pn.nspname::pg_catalog.text ORDER BY i.inhseqno),
+		pg_catalog.array_agg(pc.relname::pg_catalog.text ORDER BY i.inhseqno)
+	FROM pg_catalog.pg_inherits i
+	JOIN pg_catalog.pg_class pc ON pc.oid = i.inhparent
+	JOIN pg_catalog.pg_namespace pn ON pn.oid = pc.relnamespace
+	GROUP BY i.inhrelid) AS par(relid, schemas, names) ON par.relid = c.oid`
+
+// classCommentJoin LEFT JOINs the comment ds of the relation c, as
+// obj_description reads it but not in a subquery per row (originJoin).
+const classCommentJoin = `LEFT JOIN pg_catalog.pg_description ds ON ds.objoid = c.oid
+	AND ds.classoid = 'pg_catalog.pg_class'::pg_catalog.regclass AND ds.objsubid = 0`
+
 // relationOptions is the reloptions of the relation c and, prefixed
 // "toast.", those of its TOAST table tc: never NULL.
 const relationOptions = `COALESCE(c.reloptions, '{}') || ARRAY(SELECT 'toast.' || o FROM pg_catalog.unnest(tc.reloptions) AS o)`
 
-// tableSelect is the pg_class read a *Table is built from, ending in its
-// WHERE on the kind without an ORDER BY; scanTable reads its row.
-var tableSelect = `SELECT c.oid, n.nspname::pg_catalog.text, c.relname::pg_catalog.text,
+// tableSelect is the pg_class read one *Table is built from, tableListSelect
+// the one every table's is; each ends in its WHERE on the kind without an ORDER
+// BY, and scanTable reads its row. They differ in how the parents are read: by
+// name, a grouped read would go over the whole of pg_inherits for one table.
+var (
+	tableSelect     = tableQuery(tableParents, "")
+	tableListSelect = tableQuery("par.schemas, par.names", tableParentsJoin)
+)
+
+// tableQuery is the query with parents, its two parent arrays, read through
+// join.
+func tableQuery(parents, join string) string {
+	return `SELECT c.oid, n.nspname::pg_catalog.text, c.relname::pg_catalog.text,
 	pg_catalog.pg_get_userbyid(c.relowner)::pg_catalog.text,
-	` + originColumns("n.nspname", catalogClass, "c.oid") + `,
+	` + originJoinColumns("n.nspname") + `,
 	c.relkind::pg_catalog.text, c.relpersistence::pg_catalog.text, c.relispartition,
 	COALESCE(pg_catalog.pg_get_partkeydef(c.oid), ''),
 	COALESCE(pg_catalog.pg_get_expr(c.relpartbound, c.oid), ''),
-	` + tableParents + `,
+	` + parents + `,
 	COALESCE(ts.spcname::pg_catalog.text, ''),
 	` + relationOptions + `,
 	c.relrowsecurity, c.relforcerowsecurity, c.reltuples::bigint,
 	c.relacl IS NULL,
 	` + aclColumns("p") + `,
-	COALESCE(pg_catalog.obj_description(c.oid, 'pg_class'), ''), c.relreplident::pg_catalog.text,
+	COALESCE(ds.description, ''), c.relreplident::pg_catalog.text,
 	COALESCE(otn.nspname::pg_catalog.text, ''), COALESCE(ot.typname::pg_catalog.text, ''),
 	COALESCE(am.amname::pg_catalog.text, ''), COALESCE(pam.amname::pg_catalog.text, '')
 FROM pg_catalog.pg_class c
@@ -313,8 +343,11 @@ LEFT JOIN pg_catalog.pg_am am ON am.oid = c.relam
 LEFT JOIN pg_catalog.pg_inherits pi ON pi.inhrelid = c.oid AND c.relispartition
 LEFT JOIN pg_catalog.pg_class ptc ON ptc.oid = pi.inhparent
 LEFT JOIN pg_catalog.pg_am pam ON pam.oid = ptc.relam
+` + originJoin(catalogClass, "c.oid") + `
+` + classCommentJoin + join + `
 ` + aclLateral("COALESCE(c.relacl, pg_catalog.acldefault('r', c.relowner))", "p") + `
 WHERE c.relkind IN ('r', 'p')`
+}
 
 // relationFilterColumns is what an ObjectFilter compares against in a
 // listing of pg_class rows c in schema n: tables, views, materialized views.
@@ -387,7 +420,7 @@ func (d *Database) Tables(ctx context.Context, f ObjectFilter) ([]*Table, error)
 	}
 	return scanRows(ctx, q, fmt.Sprintf("list tables of database %q", d.Name), func(scan func(...any) error) (*Table, error) {
 		return scanTable(d, scan)
-	}, tableSelect+where+`
+	}, tableListSelect+where+`
 ORDER BY n.nspname, c.relname`, args...)
 }
 

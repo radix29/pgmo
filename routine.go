@@ -3,6 +3,7 @@ package pgmo
 import (
 	"context"
 	"fmt"
+	"strconv"
 
 	"github.com/radix29/pgmo/pgsql"
 )
@@ -747,6 +748,16 @@ func routineTailDest(aclDefault *bool, acl *privilegeArrays, comment *string) []
 	return append(dest, comment)
 }
 
+// widenReal is v, a real (float4) column read as double precision, as the number
+// its text names: COST 0.1 is stored as a real, which widens to
+// 0.10000000149011612.
+func widenReal(v float64) float64 {
+	if n, err := strconv.ParseFloat(strconv.FormatFloat(v, 'g', -1, 32), 64); err == nil {
+		return n
+	}
+	return v
+}
+
 // scanFunction builds a *Function of d from one functionSelect row.
 func scanFunction(d *Database, scan func(...any) error) (*Function, error) {
 	f := &Function{db: d}
@@ -762,6 +773,7 @@ func scanFunction(d *Database, scan func(...any) error) (*Function, error) {
 		return nil, err
 	}
 	f.Volatility, f.Parallel = Volatility(volatility), ParallelSafety(parallel)
+	f.Cost, f.Rows = widenReal(f.Cost), widenReal(f.Rows)
 	f.Settings = parseSettings(config)
 	f.SupportFunction = objectNameOf(support)
 	var err error

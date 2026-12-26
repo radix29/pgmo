@@ -26,6 +26,8 @@ func liveScratchConn(t *testing.T, ctx context.Context, db string) *pgx.Conn {
 		t.Fatal(err)
 	}
 	cfg.Database = db
+	// As pgmo's own: without it a LATIN1 database takes 'é' for two characters.
+	cfg.RuntimeParams["client_encoding"] = "UTF8"
 	conn, err := pgx.ConnectConfig(ctx, cfg)
 	if err != nil {
 		t.Fatal(err)

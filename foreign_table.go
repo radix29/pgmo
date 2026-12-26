@@ -100,8 +100,7 @@ JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
 JOIN pg_catalog.pg_foreign_table ft ON ft.ftrelid = c.oid
 JOIN pg_catalog.pg_foreign_server fs ON fs.oid = ft.ftserver
 ` + originJoin(catalogClass, "c.oid") + `
-LEFT JOIN pg_catalog.pg_description ds ON ds.objoid = c.oid
-	AND ds.classoid = 'pg_catalog.pg_class'::pg_catalog.regclass AND ds.objsubid = 0
+` + classCommentJoin + `
 ` + relationACL + `
 WHERE c.relkind = 'f'`
 

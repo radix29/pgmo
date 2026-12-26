@@ -60,6 +60,11 @@ func TestLiveStderrMixedVerbosityIsLossless(t *testing.T) {
 	if _, err := terse.Exec(ctx, "SET log_error_verbosity = terse"); err != nil {
 		t.Fatal(err)
 	}
+	// From the log's end: a busy day's is more than the wait below can read.
+	var offset int64
+	if err := verbose.QueryRow(ctx, "SELECT size FROM pg_catalog.pg_stat_file($1)", path).Scan(&offset); err != nil {
+		t.Fatal(err)
+	}
 	markers := []string{"pgmo-mixed-verbose-ABCDE", "pgmo-mixed-terse-42P01"}
 	if _, err := verbose.Exec(ctx, "DO $$BEGIN RAISE WARNING 'ABCDE: "+markers[0]+"'; END$$"); err != nil {
 		t.Fatal(err)
@@ -74,7 +79,6 @@ func TestLiveStderrMixedVerbosityIsLossless(t *testing.T) {
 	if _, err := verbose.Exec(ctx, "DO $$BEGIN RAISE WARNING 'ABCDE: "+markers[2]+"'; RAISE WARNING 'pgmo-mixed-sentinel'; END$$"); err != nil {
 		t.Fatal(err)
 	}
-	var offset int64
 	var entries []*LogEntry
 	waitFor := func(marker string) {
 		t.Helper()
