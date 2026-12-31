@@ -1107,6 +1107,9 @@ reduced to what PostgreSQL checks at the cluster scope, and its
   `BypassRLS` as stored: a superuser's `CreateDB` may be false; ask
   `IsSuperuser` first. From 16 `CREATEROLE` manages only roles the role
   holds `ADMIN OPTION` on.
+- **`Managed`**, **`ManagedAdmin`** and **`ManagedService.OwnsRole`**
+  (`managed.go`) read the managed service, whether the role is its
+  administrator, and which roles are the service's, from the same read.
 - **`PredefinedRoles`** maps each `ProbedPredefinedRoles` name *the server
   defines* to `pg_has_role(current_user, r, 'USAGE')`: membership, direct or
   nested, whose privileges are inherited — what the server checks
