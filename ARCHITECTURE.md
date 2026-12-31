@@ -4110,7 +4110,8 @@ credential cache; the tokens are Kerberos's own, with mutual authentication,
 which pgx needs too (it waits for an answer to the first token). The server's
 answer is checked against the authenticator sent. A service ticket is asked for
 with the cache's granting ticket directly: the library's own call signs in again
-near a ticket's end, which a cache cannot. No GSSAPI encryption and no `sspi`
+near a ticket's end, which a cache cannot. `dns_canonicalize_hostname` is read
+here, `fallback` (Fedora's and RHEL's) included, which the library refuses. No GSSAPI encryption and no `sspi`
 method: pgx speaks neither. Tests: `gssapi/krb5_test.go`, and `TestLiveSignIn`
 against a server that says `gss`.
 

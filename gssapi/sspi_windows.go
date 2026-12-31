@@ -1,6 +1,8 @@
 package gssapi
 
 import (
+	"net"
+
 	"github.com/alexbrainman/sspi"
 	"github.com/alexbrainman/sspi/kerberos"
 )
@@ -10,6 +12,11 @@ import (
 type exchange struct {
 	cred *sspi.Credentials
 	ctx  *kerberos.ClientContext
+}
+
+// hosts are the names to ask for host's service by.
+func (*exchange) hosts(host string) ([]string, error) {
+	return []string{canonicalHost(host, net.LookupCNAME)}, nil
 }
 
 func (e *exchange) GetInitTokenFromSPN(spn string) ([]byte, error) {

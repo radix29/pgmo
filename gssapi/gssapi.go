@@ -13,7 +13,8 @@
 // SSPI, and there is nothing to set.
 //
 // The service is postgres/<host>: the host as the connection names it, or the
-// host its DNS name is an alias of. The connection keywords krbsrvname (the
+// host its DNS name is an alias of, as krb5.conf's dns_canonicalize_hostname
+// says off Windows (by default the latter). The connection keywords krbsrvname (the
 // service's name) and krbspn (the whole principal) replace it. The server
 // proves who it is too (mutual authentication).
 //
@@ -43,8 +44,9 @@ var register = sync.OnceFunc(func() {
 type provider struct{ exchange }
 
 // exchange is what a platform implements: the first token for a service
-// principal, then the server's answer to it.
+// principal, then the server's answer to it; and the hosts to name in one.
 var _ interface {
+	hosts(host string) ([]string, error)
 	GetInitTokenFromSPN(spn string) ([]byte, error)
 	Continue(token []byte) (done bool, out []byte, err error)
 } = (*exchange)(nil)
@@ -54,7 +56,19 @@ func (p *provider) GetInitToken(host, service string) ([]byte, error) {
 	if host == "" || strings.HasPrefix(host, "/") || strings.HasPrefix(host, "@") {
 		return nil, errors.New("GSSAPI needs a host name; the connection is through a Unix-domain socket")
 	}
-	return p.GetInitTokenFromSPN(service + "/" + canonicalHost(host, net.LookupCNAME))
+	hosts, err := p.hosts(host)
+	if err != nil {
+		return nil, err
+	}
+	var refused []error
+	for _, h := range hosts {
+		token, err := p.GetInitTokenFromSPN(service + "/" + h)
+		if err == nil {
+			return token, nil
+		}
+		refused = append(refused, err)
+	}
+	return nil, errors.Join(refused...)
 }
 
 // canonicalHost is the name the service's principal has: host in lower case,

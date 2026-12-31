@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -32,7 +34,7 @@ type exchange struct {
 }
 
 func (e *exchange) GetInitTokenFromSPN(spn string) ([]byte, error) {
-	cfg, err := loadConfig()
+	cfg, _, err := loadConfig()
 	if err != nil {
 		return nil, err
 	}
@@ -116,33 +118,78 @@ func (e *exchange) Continue(token []byte) (bool, []byte, error) {
 	return true, nil, nil
 }
 
+// canonicalize is dns_canonicalize_hostname: whether a service's host is the
+// name the connection's is a DNS alias of (the default), the connection's own,
+// or its own and then the other.
+type canonicalize int
+
+const (
+	canonicalizeAlways canonicalize = iota
+	canonicalizeNever
+	canonicalizeLast
+)
+
+var canonicalizeFallback = regexp.MustCompile(`(?im)^[ \t]*dns_canonicalize_hostname[ \t]*=[ \t]*"?fallback"?[ \t\r]*$`)
+
+// serviceHosts are the names to ask for host's service by, in order.
+func serviceHosts(host string, canon canonicalize, lookup func(string) (string, error)) []string {
+	own := strings.ToLower(strings.TrimSuffix(host, "."))
+	if canon == canonicalizeNever {
+		return []string{own}
+	}
+	other := canonicalHost(host, lookup)
+	if canon == canonicalizeAlways || other == own {
+		return []string{other}
+	}
+	return []string{own, other}
+}
+
+// hosts are serviceHosts as the configuration has it.
+func (*exchange) hosts(host string) ([]string, error) {
+	_, canon, err := loadConfig()
+	if err != nil {
+		return nil, err
+	}
+	return serviceHosts(host, canon, net.LookupCNAME), nil
+}
+
 // loadConfig reads the Kerberos configuration: the first of KRB5_CONFIG's
 // files there is, else /etc/krb5.conf. With none, realms and their servers
-// come from DNS, as they do for a realm the file gives no server.
-func loadConfig() (*config.Config, error) {
+// come from DNS, as they do for a realm the file gives no server. canon is its
+// dns_canonicalize_hostname.
+func loadConfig() (cfg *config.Config, canon canonicalize, err error) {
 	paths := []string{"/etc/krb5.conf"}
 	if v := os.Getenv("KRB5_CONFIG"); v != "" {
 		paths = filepath.SplitList(v)
 	}
-	cfg := config.New()
+	cfg = config.New()
 	for _, p := range paths {
 		text, err := os.ReadFile(p)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
 		if err != nil {
-			return nil, fmt.Errorf("the Kerberos configuration: %w", err)
+			return nil, canon, fmt.Errorf("the Kerberos configuration: %w", err)
 		}
-		cfg, err = config.NewFromString(string(text))
+		// The library takes a boolean alone, and refuses the whole file for the
+		// "fallback" Fedora and RHEL ship.
+		plain := canonicalizeFallback.ReplaceAllString(string(text), "")
+		cfg, err = config.NewFromString(plain)
 		if _, partly := errors.AsType[config.UnsupportedDirective](err); err != nil && !partly {
-			return nil, fmt.Errorf("the Kerberos configuration %s: %w", p, err)
+			return nil, canon, fmt.Errorf("the Kerberos configuration %s: %w", p, err)
+		}
+		switch {
+		case plain != string(text):
+			canon = canonicalizeLast
+		case !cfg.LibDefaults.DNSCanonicalizeHostname:
+			canon = canonicalizeNever
 		}
 		break
 	}
 	cfg.LibDefaults.DNSLookupKDC = true
 	// TCP: a ticket naming many groups does not fit UDP.
 	cfg.LibDefaults.UDPPreferenceLimit = 1
-	return cfg, nil
+	return cfg, canon, nil
 }
 
 // loadCache reads the user's credential cache and checks it can sign in at

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -122,7 +123,7 @@ func TestLoadConfig(t *testing.T) {
 		}
 	}
 	t.Setenv("KRB5_CONFIG", filepath.Join(dir, "none")+string(os.PathListSeparator)+conf)
-	c, err := loadConfig()
+	c, _, err := loadConfig()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,11 +134,11 @@ func TestLoadConfig(t *testing.T) {
 		t.Errorf("KDCs: %d, %v", n, err)
 	}
 	t.Setenv("KRB5_CONFIG", filepath.Join(dir, "none"))
-	if _, err := loadConfig(); err != nil {
+	if _, _, err := loadConfig(); err != nil {
 		t.Errorf("no file: %v", err)
 	}
 	t.Setenv("KRB5_CONFIG", bad)
-	if _, err := loadConfig(); err == nil || !strings.Contains(err.Error(), bad) {
+	if _, _, err := loadConfig(); err == nil || !strings.Contains(err.Error(), bad) {
 		t.Errorf("bad file: %v", err)
 	}
 }
@@ -184,6 +185,52 @@ func TestContinue(t *testing.T) {
 	for name, token := range map[string][]byte{"empty": nil, "noise": []byte("noise")} {
 		if done, _, err := e.Continue(token); done || err == nil {
 			t.Errorf("%s: %v %v", name, done, err)
+		}
+	}
+}
+
+// Fedora's and RHEL's own configuration, whose dns_canonicalize_hostname is
+// not a boolean, is read, and the setting says which names are asked for.
+func TestCanonicalizeSetting(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "krb5.conf")
+	t.Setenv("KRB5_CONFIG", path)
+	for value, want := range map[string][]string{
+		"":                                      {"db1.example.com"},
+		"dns_canonicalize_hostname = true":      {"db1.example.com"},
+		"dns_canonicalize_hostname = false":     {"db.example.com"},
+		"dns_canonicalize_hostname = fallback":  {"db.example.com", "db1.example.com"},
+		" dns_canonicalize_hostname=Fallback  ": {"db.example.com", "db1.example.com"},
+	} {
+		text := "includedir /etc/krb5.conf.d/\n[logging]\n    default = FILE:/var/log/krb5libs.log\n[libdefaults]\n    " + value + `
+    dns_lookup_realm = false
+    ticket_lifetime = 24h
+    renew_lifetime = 7d
+    forwardable = true
+    rdns = false
+    pkinit_anchors = FILE:/etc/pki/tls/certs/ca-bundle.crt
+    spake_preauth_groups = edwards25519
+    qualify_shortname = ""
+    default_realm = TEST
+    default_ccache_name = KEYRING:persistent:%{uid}
+[realms]
+ TEST = {
+     kdc = kdc.example.com
+ }
+`
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, canon, err := loadConfig()
+		if err != nil {
+			t.Errorf("%q: %v", value, err)
+			continue
+		}
+		if cfg.LibDefaults.DefaultRealm != "TEST" || len(cfg.Realms) != 1 {
+			t.Errorf("%q: the rest was not read: %+v", value, cfg.LibDefaults)
+		}
+		got := serviceHosts("DB.example.com", canon, func(string) (string, error) { return "db1.example.com.", nil })
+		if !slices.Equal(got, want) {
+			t.Errorf("%q: hosts %v, want %v", value, got, want)
 		}
 	}
 }
