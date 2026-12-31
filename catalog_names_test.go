@@ -58,3 +58,18 @@ func TestDatabaseIndexAndTriggerNames(t *testing.T) {
 		t.Errorf("TriggerNames refused: %v", err)
 	}
 }
+
+// TimeZoneNames reads through the server's own connection.
+func TestServerTimeZoneNames(t *testing.T) {
+	const zones = "FROM pg_catalog.pg_timezone_names"
+	f := pgmotest.New(t)
+	f.On(zones, rowsOf([]uint32{pgtype.TextOID}, []any{"Europe/Bucharest"}, []any{"UTC"}))
+	if got, err := f.Server().TimeZoneNames(t.Context()); err != nil || !slices.Equal(got, []string{"Europe/Bucharest", "UTC"}) {
+		t.Errorf("TimeZoneNames = %q, %v", got, err)
+	}
+	f = pgmotest.New(t)
+	f.On(zones, pgmotest.Fail(&pgconn.PgError{Code: "42501", Message: "permission denied"}))
+	if _, err := f.Server().TimeZoneNames(t.Context()); !pgmo.IsPermissionDenied(err) || !strings.HasPrefix(err.Error(), "pgmo: list time zone names: ") {
+		t.Errorf("TimeZoneNames refused: %v", err)
+	}
+}

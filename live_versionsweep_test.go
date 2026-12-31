@@ -1348,8 +1348,8 @@ func sweepExtensions(sw *sweep, db *Database) {
 	})
 }
 
-// sweepTablespaces drives the tablespace reads with an assertion on their
-// rows: the listing narrowed to the built-in ones, pg_global by name, and
+// sweepTablespaces drives the server's time zone names and the tablespace
+// reads with an assertion on their rows: the listing narrowed to the built-in ones, pg_global by name, and
 // two sizes — pg_default's, any role's (the session's database lives
 // there), and pg_global's as the connected role. The plain role's refusal
 // for pg_global (42501) is TestLiveTablespaces': here it would abort the
@@ -1383,6 +1383,13 @@ func sweepTablespaces(sw *sweep) {
 			return err
 		}
 		return check(t, "pg_global")
+	})
+	sw.call("Server.TimeZoneNames", func(ctx context.Context) error {
+		names, err := sw.srv.TimeZoneNames(ctx)
+		if err == nil && !slices.Contains(names, "UTC") {
+			err = fmt.Errorf("%d time zones, no UTC", len(names))
+		}
+		return err
 	})
 	sw.call("Tablespace.Size(pg_default)", func(ctx context.Context) error {
 		n, err := sw.srv.TablespaceRef("pg_default").Size(ctx)
