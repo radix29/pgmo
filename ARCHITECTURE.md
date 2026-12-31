@@ -2690,6 +2690,8 @@ makes the server refuse to drop it (`Constraint`, `Attached`) or take it in
 `Identity`, `Constrainable`), a trigger with
 `Cloned` (`tgparentid`). `Catalog.IdentitySequences` are the sequences it
 refuses to drop (`pg_depend` deptype `i`).
+`Server.TimeZoneNames` is what `AT TIME ZONE` names (`pg_timezone_names`, which
+reads the server's zone files on every call: ask once).
 `Database.UsedNames` reads only the
 names taken in the user schemas, in the two namespaces a `CREATE` is refused
 for reusing (`pg_class`, `pg_type`), for a create dialog's check.

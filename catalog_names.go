@@ -8,7 +8,8 @@ import (
 // catalog_names.go lists by name what DDL names and no query does: a
 // database's indexes and triggers (gosmo's Database.NamedObjects). Apart from
 // Catalog, so a caller reads them only when a statement asks for one; the rest
-// of an index or a trigger is Table.Indexes' and Database.Triggers'.
+// of an index or a trigger is Table.Indexes' and Database.Triggers'. With them
+// the time zones an expression names (AT TIME ZONE), the server's.
 
 // CatalogIndex is one index of a database, by name.
 type CatalogIndex struct {
@@ -123,4 +124,17 @@ func (d *Database) TriggerNames(ctx context.Context) ([]CatalogTrigger, error) {
 		err := scan(&x.Table.Schema, &x.Table.Name, &x.Name, &x.Cloned)
 		return x, err
 	}, triggerNamesSelect)
+}
+
+const timeZoneNamesSelect = `SELECT z.name FROM pg_catalog.pg_timezone_names z ORDER BY z.name`
+
+// TimeZoneNames lists the names of the time zones the server knows
+// ("Europe/Bucharest", "UTC"), ordered by name: what AT TIME ZONE and the
+// TimeZone setting take, abbreviations and POSIX rules aside. The server reads
+// its time zone files on every call. Any role may read it.
+func (s *Server) TimeZoneNames(ctx context.Context) ([]string, error) {
+	return scanRows(ctx, s.on(ctx), "list time zone names", func(scan func(...any) error) (name string, err error) {
+		err = scan(&name)
+		return name, err
+	}, timeZoneNamesSelect)
 }

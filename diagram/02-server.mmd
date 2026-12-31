@@ -100,6 +100,7 @@ classDiagram
         +ConfigLoadTime() time.Time
         +ReloadConfigurationAndWait(timeout) bool
         +Tablespaces(f) []*Tablespace
+        +TimeZoneNames() []string
         +TablespaceByName(name) *Tablespace
         +TablespaceRef(name) *Tablespace
         +CreateTablespace(req) *Tablespace

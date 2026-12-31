@@ -496,6 +496,7 @@ var sweepReaders = map[string]string{
 
 	"Server.Tablespaces":         "Server.Tablespaces",
 	"Server.TablespaceByName":    "Server.TablespaceByName",
+	"Server.TimeZoneNames":       "Server.TimeZoneNames",
 	"Tablespace.Size":            "Tablespace.Size",
 	"Database.Collations":        "Database.Collations",
 	"Database.CollationByName":   "Database.CollationByName",
@@ -834,6 +835,7 @@ var sweepMustCall = []string{
 	// database, and by hand with a filter, each by-name read on a fixture
 	// object).
 	"Server.Tablespaces",
+	"Server.TimeZoneNames",
 	"Server.TablespaceByName",
 	"Tablespace.Size",
 	"Database.Collations",

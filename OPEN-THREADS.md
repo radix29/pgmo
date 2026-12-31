@@ -39,7 +39,7 @@ lands; known ones are in `ARCHITECTURE.md` § Version gating):
 ## Lab: what it can and cannot exercise
 
 Since 2026-11-20 every lab cluster preloads `pg_stat_statements` and `pg_cron`
-and runs `wal_level = logical` (pgms `docs/open-threads.md` § Environment). The
+and runs `wal_level = logical` (pgms `docs/unverified.md` § Environment). The
 `pg_stat_statements` extension version differs by major (1.10 on 15/16, 1.11 on
 17, 1.12 on 18): gate its columns on the extension version, not only the
 server version. pg_cron (P14.4) is 1.6 everywhere, so its 1.4 and 1.5
