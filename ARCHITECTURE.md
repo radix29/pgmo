@@ -167,6 +167,7 @@ github.com/radix29/pgmo
 ├── (root)      package pgmo — Server, Database, every object family, Scripter, monitoring
 ├── pgsql/      stdlib-only text layer: QuoteIdent, QualifiedName, QuoteLiteral, Spans (lexer), CommentSafe
 ├── pgmotest/   test kit for callers: a scripted fake of pgmo's Querier
+├── gssapi/     GSSAPI (Kerberos) sign-in for pgx, linked only by a program that imports it
 ├── version/    pgmo's version metadata
 ├── diagram/    Mermaid class diagrams (00-map.mmd + one per group)
 ├── examples/   runnable programs (see examples/README.md; none yet)
@@ -1106,6 +1107,9 @@ reduced to what PostgreSQL checks at the cluster scope, and its
   `BypassRLS` as stored: a superuser's `CreateDB` may be false; ask
   `IsSuperuser` first. From 16 `CREATEROLE` manages only roles the role
   holds `ADMIN OPTION` on.
+- **`Managed`**, **`ManagedAdmin`** and **`ManagedService.OwnsRole`**
+  (`managed.go`) read the managed service, whether the role is its
+  administrator, and which roles are the service's, from the same read.
 - **`PredefinedRoles`** maps each `ProbedPredefinedRoles` name *the server
   defines* to `pg_has_role(current_user, r, 'USAGE')`: membership, direct or
   nested, whose privileges are inherited — what the server checks
@@ -3365,6 +3369,12 @@ entry's PID, or the first process without one. A detail in another
 `testdata/server_log/deadlock.{log,csv,json}`, three deadlocks pg15 logged in
 all three formats, which read the same.
 
+**Audit records** (`server_log_audit.go`). `LogEntry.Audit` decodes an entry of
+the `pgaudit` extension: `AUDIT: ` and a CSV record, with a tenth field, the
+rows, under `pgaudit.log_rows`. A truncated record is none. Tests: over
+`testdata/server_log/audit.{log,csv,json}`, one session pgaudit 18.0 logged in
+all three formats.
+
 ### EXPLAIN (`explain.go`, `explain_plan.go`)
 
 Landed P6.5. gosmo's `EstimatedPlan`/`ActualPlan` adapted: PostgreSQL has
@@ -3772,7 +3782,7 @@ half is fake-tested only (`OPEN-THREADS.md`).
 ### Logical replication (`logical_replication.go`)
 
 Landed P14.2. gosmo's publication and subscription reads, replaced by
-PostgreSQL's logical replication catalogs — read only.
+PostgreSQL's logical replication catalogs. The writes are P16.3's, below.
 
 - `Database.Publications` (`ObjectFilter`: name; System on the OID; no
   schema, no extension membership) / `PublicationByName` / `PublicationRef`,
@@ -3825,6 +3835,33 @@ ready; column list and row filter applied; plain role sees no conninfo);
 `sweepLogicalReplication` in the version sweep (publications with a column
 list, a row filter and a schema; a `connect = false` subscription). Green on
 pg15–pg18.
+
+Writes (P16.3, `logical_replication_write.go`):
+
+| Family | Create | On the handle |
+|---|---|---|
+| Publication | `Database.CreatePublication` | `Alter(PublicationOptions)`, `SetMembers`, `AddMembers`, `DropMembers`, `Drop`, `Rename`, `SetOwner`, `SetComment` |
+| Subscription | `Database.CreateSubscription` | `Alter(SubscriptionOptions)`, `Enable`, `Disable`, `SetConnection`, `SetPublications`, `RefreshPublication`, `RefreshSequences` (19), `Skip`, `Drop(DropSubscriptionOptions)`, `Rename`, `SetOwner`, `SetComment` |
+| Slot | — | `Server.DropReplicationSlot` |
+
+- **Members are `PublicationTable`s**, as `Tables` reads them, so what was read
+  goes back unchanged; each is written `ONLY`. The server has no SET of nothing:
+  `SetMembers` refuses it, `DropMembers` empties.
+- **An option is a pointer**, nil the server's default or no change; one the
+  release lacks is refused (`ErrUnsupportedVersion`) before anything is sent.
+- **The connection string** goes through `execInSecret`: a password, given apart
+  or in the string, is captured and observed as `PasswordPlaceholder`, inside the
+  string's literal.
+- **Not in a transaction block**: a CREATE that makes a slot, and a refresh,
+  call `refuseInTx`. A DROP of a subscription with a slot is the server's to
+  refuse, as the handle may not know it has one.
+- **`KeepSlot`** is three statements (DISABLE, `slot_name = NONE`, DROP), for a
+  publisher that does not answer.
+- On a publisher in the same cluster, CREATE SUBSCRIPTION making its own slot
+  waits for itself for ever: make the slot first.
+
+Tests: `script_replication_write_test.go` and `TestLiveReplicationWrites`
+(pg15–pg19, two databases of one cluster).
 
 ### pg_cron (`cron.go`)
 
@@ -4063,8 +4100,20 @@ both by reading the source.
 
 v1: password, md5 and SCRAM-SHA-256 (negotiated by pgx), TLS client
 certificates, `.pgpass`, service files. Post-v1 (P16.2): cloud IAM
-tokens supplied as the password via pgx's `BeforeConnect`. GSSAPI is not
-planned for v1.
+tokens supplied as the password via pgx's `BeforeConnect`.
+
+GSSAPI (P16.3) is the package `gssapi`: `gssapi.Register()` makes it pgx's
+provider (`pgconn.RegisterGSSProvider`, one per process). The root package does
+not import it, so only a program that does links a Kerberos library
+(`go-krb5/krb5`; `alexbrainman/sspi` on Windows). Off Windows it reads the file
+credential cache; the tokens are Kerberos's own, with mutual authentication,
+which pgx needs too (it waits for an answer to the first token). The server's
+answer is checked against the authenticator sent. A service ticket is asked for
+with the cache's granting ticket directly: the library's own call signs in again
+near a ticket's end, which a cache cannot. `dns_canonicalize_hostname` is read
+here, `fallback` (Fedora's and RHEL's) included, which the library refuses. No GSSAPI encryption and no `sspi`
+method: pgx speaks neither. Tests: `gssapi/krb5_test.go`, and `TestLiveSignIn`
+against a server that says `gss`.
 
 ## Text layer (`pgsql/`)
 

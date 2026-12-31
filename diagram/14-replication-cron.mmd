@@ -128,6 +128,41 @@ classDiagram
         +ExceptTables() []*PublicationTable
         +PublishedTables() []*PublicationTable
         +Schemas() []string
+        +Alter(o PublicationOptions)
+        +SetMembers(m PublicationMembers)
+        +AddMembers(m PublicationMembers)
+        +DropMembers(m PublicationMembers)
+        +SetOwner(role)
+        +SetComment(text)
+        +Rename(name)
+        +Drop(opts)
+    }
+
+    class CreatePublicationRequest {
+        +Name string
+        +Members PublicationMembers
+        +Options PublicationOptions
+    }
+
+    class PublicationMembers {
+        +AllTables bool
+        +AllSequences bool
+        +Except []*PublicationTable
+        +Tables []*PublicationTable
+        +Schemas []string
+    }
+
+    class PublicationOptions {
+        +Operations *PublicationOperations
+        +ViaRoot *bool
+        +GeneratedColumns *string
+    }
+
+    class PublicationOperations {
+        +Insert bool
+        +Update bool
+        +Delete bool
+        +Truncate bool
     }
 
     class PublicationTable {
@@ -217,6 +252,56 @@ classDiagram
         +Server() *Server
         +QualifiedName() string
         +Tables() []*SubscriptionTable
+        +Alter(o SubscriptionOptions)
+        +Enable()
+        +Disable()
+        +SetConnection(conninfo, password)
+        +SetPublications(names, r SubscriptionRefresh)
+        +RefreshPublication(r SubscriptionRefresh)
+        +RefreshSequences()
+        +Skip(lsn)
+        +SetOwner(role)
+        +SetComment(text)
+        +Rename(name)
+        +Drop(opts DropSubscriptionOptions)
+    }
+
+    class CreateSubscriptionRequest {
+        +Name string
+        +ConnInfo string
+        +Password string
+        +ForeignServer string
+        +Publications []string
+        +Options SubscriptionOptions
+        +Connect *bool
+        +Enabled *bool
+        +CreateSlot *bool
+        +CopyData *bool
+    }
+
+    class SubscriptionOptions {
+        +SlotName *string
+        +SynchronousCommit *string
+        +Binary *bool
+        +Streaming *string
+        +TwoPhase *bool
+        +DisableOnError *bool
+        +PasswordRequired *bool
+        +RunAsOwner *bool
+        +OriginFilter *string
+        +Failover *bool
+        +RetainDeadTuples *bool
+        +MaxRetention *time.Duration
+        +WALReceiverTimeout *string
+    }
+
+    class SubscriptionRefresh {
+        +Skip bool
+        +NoCopy bool
+    }
+
+    class DropSubscriptionOptions {
+        +KeepSlot bool
     }
 
     class SubscriptionStats {

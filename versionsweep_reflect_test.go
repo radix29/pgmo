@@ -88,14 +88,18 @@ var sweptTypes = map[string]reflect.Type{
 // checkSweepKeys fails on an entry naming no method, so it cannot rot into
 // names that skip nothing.
 var sweepSkip = map[string]string{
-	"Database.ResetAllParameters": "ALTER DATABASE … RESET ALL",
-	"Role.Drop":                   "DROP ROLE",
-	"Role.ClearPassword":          "ALTER ROLE … PASSWORD NULL",
-	"Role.ResetAllParameters":     "ALTER ROLE … RESET ALL",
-	"Server.RotateLogFile":        "SELECT pg_rotate_logfile()",
-	"Tablespace.Drop":             "DROP TABLESPACE",
-	"UserMapping.Drop":            "DROP USER MAPPING",
-	"Collation.RefreshVersion":    "ALTER COLLATION … REFRESH VERSION",
+	// Logical replication writes (P16.3).
+	"Subscription.Enable":           "ALTER SUBSCRIPTION … ENABLE",
+	"Subscription.Disable":          "ALTER SUBSCRIPTION … DISABLE",
+	"Subscription.RefreshSequences": "ALTER SUBSCRIPTION … REFRESH SEQUENCES",
+	"Database.ResetAllParameters":   "ALTER DATABASE … RESET ALL",
+	"Role.Drop":                     "DROP ROLE",
+	"Role.ClearPassword":            "ALTER ROLE … PASSWORD NULL",
+	"Role.ResetAllParameters":       "ALTER ROLE … RESET ALL",
+	"Server.RotateLogFile":          "SELECT pg_rotate_logfile()",
+	"Tablespace.Drop":               "DROP TABLESPACE",
+	"UserMapping.Drop":              "DROP USER MAPPING",
+	"Collation.RefreshVersion":      "ALTER COLLATION … REFRESH VERSION",
 
 	// Settings (setting_write.go, P6.8).
 	"Setting.AlterSystemReset":   "ALTER SYSTEM RESET",
@@ -132,6 +136,28 @@ var sweepNotReads = map[string]string{
 	"Setting.SetLocal": "SET LOCAL",
 	// Its reads are ConfigLoadTime's, swept on its own.
 	"Server.ReloadConfigurationAndWait": "SELECT pg_reload_conf(), then polls pg_conf_load_time()",
+
+	// Logical replication writes (logical_replication_write.go, P16.3).
+	"Database.CreatePublication":      "CREATE PUBLICATION, read back by PublicationByName",
+	"Publication.Alter":               "ALTER PUBLICATION … SET (…)",
+	"Publication.SetMembers":          "ALTER PUBLICATION … SET TABLE …",
+	"Publication.AddMembers":          "ALTER PUBLICATION … ADD TABLE …",
+	"Publication.DropMembers":         "ALTER PUBLICATION … DROP TABLE …",
+	"Publication.SetOwner":            "ALTER PUBLICATION … OWNER TO",
+	"Publication.SetComment":          "COMMENT ON PUBLICATION",
+	"Publication.Drop":                "DROP PUBLICATION",
+	"Publication.Rename":              "ALTER PUBLICATION … RENAME TO",
+	"Database.CreateSubscription":     "CREATE SUBSCRIPTION, read back by SubscriptionByName",
+	"Subscription.Alter":              "ALTER SUBSCRIPTION … SET (…)",
+	"Subscription.SetConnection":      "ALTER SUBSCRIPTION … CONNECTION",
+	"Subscription.SetPublications":    "ALTER SUBSCRIPTION … SET PUBLICATION",
+	"Subscription.RefreshPublication": "ALTER SUBSCRIPTION … REFRESH PUBLICATION",
+	"Subscription.Skip":               "ALTER SUBSCRIPTION … SKIP",
+	"Subscription.SetOwner":           "ALTER SUBSCRIPTION … OWNER TO",
+	"Subscription.SetComment":         "COMMENT ON SUBSCRIPTION",
+	"Subscription.Drop":               "DROP SUBSCRIPTION",
+	"Subscription.Rename":             "ALTER SUBSCRIPTION … RENAME TO",
+	"Server.DropReplicationSlot":      "SELECT pg_drop_replication_slot(…)",
 
 	// pg_cron writes (cron.go, P14.4): CreateJob's read-back is JobByID,
 	// swept on its own.

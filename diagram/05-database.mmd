@@ -335,6 +335,8 @@ classDiagram
         +CopyTo(w, target, opts) int64
         +CopyQueryTo(w, query, opts) int64
         +Publications(f) []*Publication
+        +CreatePublication(req) *Publication
+        +CreateSubscription(req) *Subscription
         +PublicationByName(name) *Publication
         +PublicationRef(name) *Publication
         +Subscriptions(f) []*Subscription
