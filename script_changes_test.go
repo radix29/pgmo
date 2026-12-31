@@ -105,6 +105,9 @@ func scriptChanges(s *pgmo.Server) map[string]scriptChange {
 	tst := d.TextSearchTemplateRef("app", "tt")
 	tsd := d.TextSearchDictionaryRef("app", "td")
 	tsc := d.TextSearchConfigurationRef("app", "tc")
+	pub := d.PublicationRef("p")
+	sub := d.SubscriptionRef("s")
+	members := pgmo.PublicationMembers{Schemas: []string{"app"}}
 
 	// State a write clears or edits in place, so its mirroring would show:
 	// on a bare Ref handle a reset leaves nil as nil.
@@ -631,6 +634,45 @@ func scriptChanges(s *pgmo.Server) map[string]scriptChange {
 		"View.Alter": {v, func(ctx context.Context) error {
 			return v.Alter(ctx, pgmo.ViewChanges{CheckOption: new(pgmo.CheckOptionNone), SecurityBarrier: new(true)})
 		}},
+
+		// Logical replication (P16.3)
+		"Database.CreatePublication": {nil, func(ctx context.Context) error {
+			h, err := d.CreatePublication(ctx, pgmo.CreatePublicationRequest{Name: "p", Members: members})
+			return created(h, err, "p")
+		}},
+		"Publication.Alter": {pub, func(ctx context.Context) error {
+			return pub.Alter(ctx, pgmo.PublicationOptions{Operations: &pgmo.PublicationOperations{Insert: true}, ViaRoot: new(true), GeneratedColumns: new("stored")})
+		}},
+		"Publication.SetMembers":  {pub, func(ctx context.Context) error { return pub.SetMembers(ctx, members) }},
+		"Publication.AddMembers":  {pub, func(ctx context.Context) error { return pub.AddMembers(ctx, members) }},
+		"Publication.DropMembers": {pub, func(ctx context.Context) error { return pub.DropMembers(ctx, members) }},
+		"Publication.SetOwner":    {pub, func(ctx context.Context) error { return pub.SetOwner(ctx, "o") }},
+		"Publication.SetComment":  {pub, func(ctx context.Context) error { return pub.SetComment(ctx, "c") }},
+		"Publication.Drop":        {pub, func(ctx context.Context) error { return pub.Drop(ctx, drop) }},
+		"Publication.Rename":      {pub, func(ctx context.Context) error { return pub.Rename(ctx, "p2") }},
+		"Database.CreateSubscription": {nil, func(ctx context.Context) error {
+			h, err := d.CreateSubscription(ctx, pgmo.CreateSubscriptionRequest{Name: "s", ConnInfo: "host=h", Publications: []string{"p"}})
+			return created(h, err, "s")
+		}},
+		"Subscription.Alter":   {sub, func(ctx context.Context) error { return sub.Alter(ctx, pgmo.SubscriptionOptions{Binary: new(true)}) }},
+		"Subscription.Enable":  {sub, sub.Enable},
+		"Subscription.Disable": {sub, sub.Disable},
+		"Subscription.SetConnection": {sub, func(ctx context.Context) error {
+			return sub.SetConnection(ctx, "host=h", "")
+		}},
+		"Subscription.SetPublications": {sub, func(ctx context.Context) error {
+			return sub.SetPublications(ctx, []string{"p"}, pgmo.SubscriptionRefresh{})
+		}},
+		"Subscription.RefreshPublication": {sub, func(ctx context.Context) error {
+			return sub.RefreshPublication(ctx, pgmo.SubscriptionRefresh{})
+		}},
+		"Subscription.RefreshSequences": {sub, sub.RefreshSequences},
+		"Subscription.Skip":             {sub, func(ctx context.Context) error { return sub.Skip(ctx, 16) }},
+		"Subscription.SetOwner":         {sub, func(ctx context.Context) error { return sub.SetOwner(ctx, "o") }},
+		"Subscription.SetComment":       {sub, func(ctx context.Context) error { return sub.SetComment(ctx, "c") }},
+		"Subscription.Drop":             {sub, func(ctx context.Context) error { return sub.Drop(ctx, pgmo.DropSubscriptionOptions{}) }},
+		"Subscription.Rename":           {sub, func(ctx context.Context) error { return sub.Rename(ctx, "s2") }},
+		"Server.DropReplicationSlot":    {nil, func(ctx context.Context) error { return s.DropReplicationSlot(ctx, "sl") }},
 	}
 }
 

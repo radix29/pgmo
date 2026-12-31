@@ -104,6 +104,20 @@ func (sc *Scripter) ScriptPublication(ctx context.Context, name string) (string,
 // publicationMembers is CREATE PUBLICATION's FOR clause, on lines of its own;
 // "" for a publication of nothing.
 func publicationMembers(p *Publication, tables, except []*PublicationTable, schemas []string) string {
+	members := publicationMemberItems(p, tables, except, schemas)
+	if len(members) == 0 {
+		return ""
+	}
+	return "\n    FOR " + strings.Join(members, ",\n        ")
+}
+
+// publicationMemberList is the members on one line, as a write sends them.
+func publicationMemberList(p *Publication, tables, except []*PublicationTable, schemas []string) string {
+	return strings.Join(publicationMemberItems(p, tables, except, schemas), ", ")
+}
+
+// publicationMemberItems is each member as CREATE and ALTER PUBLICATION take it.
+func publicationMemberItems(p *Publication, tables, except []*PublicationTable, schemas []string) []string {
 	var members []string
 	if p.AllTables {
 		members = append(members, allTables(except, nil, ""))
@@ -117,10 +131,7 @@ func publicationMembers(p *Publication, tables, except []*PublicationTable, sche
 	for _, s := range schemas {
 		members = append(members, "TABLES IN SCHEMA "+pgsql.QuoteIdent(s))
 	}
-	if len(members) == 0 {
-		return ""
-	}
-	return "\n    FOR " + strings.Join(members, ",\n        ")
+	return members
 }
 
 // allTables is ALL TABLES with its EXCEPT clause; the table self, if any, is
@@ -170,16 +181,7 @@ func (t *PublicationTable) member(name string) string {
 func publicationOptions(p *Publication) string {
 	var opts []string
 	if !p.Insert || !p.Update || !p.Delete || !p.Truncate {
-		var ops []string
-		for _, op := range []struct {
-			on   bool
-			name string
-		}{{p.Insert, "insert"}, {p.Update, "update"}, {p.Delete, "delete"}, {p.Truncate, "truncate"}} {
-			if op.on {
-				ops = append(ops, op.name)
-			}
-		}
-		opts = append(opts, "publish = "+pgsql.QuoteLiteral(strings.Join(ops, ", ")))
+		opts = append(opts, "publish = "+pgsql.QuoteLiteral(publishedOperations(p.Insert, p.Update, p.Delete, p.Truncate)))
 	}
 	if p.ViaRoot {
 		opts = append(opts, "publish_via_partition_root = true")
@@ -191,4 +193,18 @@ func publicationOptions(p *Publication) string {
 		return ""
 	}
 	return "\n    WITH (" + strings.Join(opts, ", ") + ")"
+}
+
+// publishedOperations is the publish option's value.
+func publishedOperations(insert, update, del, truncate bool) string {
+	var ops []string
+	for _, op := range []struct {
+		on   bool
+		name string
+	}{{insert, "insert"}, {update, "update"}, {del, "delete"}, {truncate, "truncate"}} {
+		if op.on {
+			ops = append(ops, op.name)
+		}
+	}
+	return strings.Join(ops, ", ")
 }

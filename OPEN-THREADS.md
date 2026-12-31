@@ -487,9 +487,10 @@ scripter (P5.1) writes a note for a member, never the member's DDL;
 - **A cast has no name filter.** `ObjectFilter.Name` takes one column; a
   cast is two type names. pgMS's Casts folder filters in Go, or a later
   filter field takes either type's name.
-- **Statistics objects** have no family of their own and publications and subscriptions no writes
-  yet; extension members of those kinds are named by `Extension.Members`
-  alone.
+- **Statistics objects** have no family of their own; extension members of that
+  kind are named by `Extension.Members` alone.
+- **Replication slots are dropped, not made** (`pg_create_logical_replication_slot`,
+  `pg_create_physical_replication_slot`).
 - **Writes (P4.13.5)** leave out `ALTER OPERATOR … SET` of `COMMUTATOR`,
   `NEGATOR`, `HASHES`, `MERGES` (17+), `ALTER TEXT SEARCH CONFIGURATION … ALTER
   MAPPING FOR … REPLACE` and `ADD MAPPING … IF NOT EXISTS`. `CreateCast` and

@@ -3772,7 +3772,7 @@ half is fake-tested only (`OPEN-THREADS.md`).
 ### Logical replication (`logical_replication.go`)
 
 Landed P14.2. gosmo's publication and subscription reads, replaced by
-PostgreSQL's logical replication catalogs — read only.
+PostgreSQL's logical replication catalogs. The writes are P16.3's, below.
 
 - `Database.Publications` (`ObjectFilter`: name; System on the OID; no
   schema, no extension membership) / `PublicationByName` / `PublicationRef`,
@@ -3825,6 +3825,33 @@ ready; column list and row filter applied; plain role sees no conninfo);
 `sweepLogicalReplication` in the version sweep (publications with a column
 list, a row filter and a schema; a `connect = false` subscription). Green on
 pg15–pg18.
+
+Writes (P16.3, `logical_replication_write.go`):
+
+| Family | Create | On the handle |
+|---|---|---|
+| Publication | `Database.CreatePublication` | `Alter(PublicationOptions)`, `SetMembers`, `AddMembers`, `DropMembers`, `Drop`, `Rename`, `SetOwner`, `SetComment` |
+| Subscription | `Database.CreateSubscription` | `Alter(SubscriptionOptions)`, `Enable`, `Disable`, `SetConnection`, `SetPublications`, `RefreshPublication`, `RefreshSequences` (19), `Skip`, `Drop(DropSubscriptionOptions)`, `Rename`, `SetOwner`, `SetComment` |
+| Slot | — | `Server.DropReplicationSlot` |
+
+- **Members are `PublicationTable`s**, as `Tables` reads them, so what was read
+  goes back unchanged; each is written `ONLY`. The server has no SET of nothing:
+  `SetMembers` refuses it, `DropMembers` empties.
+- **An option is a pointer**, nil the server's default or no change; one the
+  release lacks is refused (`ErrUnsupportedVersion`) before anything is sent.
+- **The connection string** goes through `execInSecret`: a password, given apart
+  or in the string, is captured and observed as `PasswordPlaceholder`, inside the
+  string's literal.
+- **Not in a transaction block**: a CREATE that makes a slot, and a refresh,
+  call `refuseInTx`. A DROP of a subscription with a slot is the server's to
+  refuse, as the handle may not know it has one.
+- **`KeepSlot`** is three statements (DISABLE, `slot_name = NONE`, DROP), for a
+  publisher that does not answer.
+- On a publisher in the same cluster, CREATE SUBSCRIPTION making its own slot
+  waits for itself for ever: make the slot first.
+
+Tests: `script_replication_write_test.go` and `TestLiveReplicationWrites`
+(pg15–pg19, two databases of one cluster).
 
 ### pg_cron (`cron.go`)
 

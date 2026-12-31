@@ -1,7 +1,7 @@
 package pgmo
 
-// logical_replication.go is logical replication as the catalogs record it,
-// read only (P14.2): a database's publications (pg_publication) with
+// logical_replication.go is logical replication as the catalogs record it
+// (P14.2; its writes are logical_replication_write.go): a database's publications (pg_publication) with
 // the tables and schemas they name and the tables they actually publish, the
 // cluster's subscriptions (pg_subscription) with each one's tables and their
 // synchronization state, and the subscription workers and their error and
@@ -541,6 +541,9 @@ func scanSubscription(srv *Server, hidden bool, scan func(...any) error) (*Subsc
 // value libpq marks as not to be shown.
 var connInfoSecrets = []string{"oauth_client_secret", "scram_client_key", "scram_server_key"}
 
+// isConnInfoSecret reports whether connection keyword k's value is a secret.
+func isConnInfoSecret(k string) bool { return IsSecretOption(k) || slices.Contains(connInfoSecrets, k) }
+
 // maskConnInfo is conninfo with its secrets masked — the password, a client
 // key's passphrase (sslpassword), connInfoSecrets: rewritten in keyword/value
 // form with MaskedPassword for each, when it holds one; unchanged when it holds
@@ -557,7 +560,7 @@ func maskConnInfo(conninfo string) string {
 	}
 	masked := false
 	for k, v := range kv {
-		if v != "" && (IsSecretOption(k) || slices.Contains(connInfoSecrets, k)) {
+		if v != "" && isConnInfoSecret(k) {
 			kv[k], masked = MaskedPassword, true
 		}
 	}
