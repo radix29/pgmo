@@ -167,6 +167,7 @@ github.com/radix29/pgmo
 ├── (root)      package pgmo — Server, Database, every object family, Scripter, monitoring
 ├── pgsql/      stdlib-only text layer: QuoteIdent, QualifiedName, QuoteLiteral, Spans (lexer), CommentSafe
 ├── pgmotest/   test kit for callers: a scripted fake of pgmo's Querier
+├── gssapi/     GSSAPI (Kerberos) sign-in for pgx, linked only by a program that imports it
 ├── version/    pgmo's version metadata
 ├── diagram/    Mermaid class diagrams (00-map.mmd + one per group)
 ├── examples/   runnable programs (see examples/README.md; none yet)
@@ -3365,6 +3366,12 @@ entry's PID, or the first process without one. A detail in another
 `testdata/server_log/deadlock.{log,csv,json}`, three deadlocks pg15 logged in
 all three formats, which read the same.
 
+**Audit records** (`server_log_audit.go`). `LogEntry.Audit` decodes an entry of
+the `pgaudit` extension: `AUDIT: ` and a CSV record, with a tenth field, the
+rows, under `pgaudit.log_rows`. A truncated record is none. Tests: over
+`testdata/server_log/audit.{log,csv,json}`, one session pgaudit 18.0 logged in
+all three formats.
+
 ### EXPLAIN (`explain.go`, `explain_plan.go`)
 
 Landed P6.5. gosmo's `EstimatedPlan`/`ActualPlan` adapted: PostgreSQL has
@@ -4090,8 +4097,19 @@ both by reading the source.
 
 v1: password, md5 and SCRAM-SHA-256 (negotiated by pgx), TLS client
 certificates, `.pgpass`, service files. Post-v1 (P16.2): cloud IAM
-tokens supplied as the password via pgx's `BeforeConnect`. GSSAPI is not
-planned for v1.
+tokens supplied as the password via pgx's `BeforeConnect`.
+
+GSSAPI (P16.3) is the package `gssapi`: `gssapi.Register()` makes it pgx's
+provider (`pgconn.RegisterGSSProvider`, one per process). The root package does
+not import it, so only a program that does links a Kerberos library
+(`go-krb5/krb5`; `alexbrainman/sspi` on Windows). Off Windows it reads the file
+credential cache; the tokens are Kerberos's own, with mutual authentication,
+which pgx needs too (it waits for an answer to the first token). The server's
+answer is checked against the authenticator sent. A service ticket is asked for
+with the cache's granting ticket directly: the library's own call signs in again
+near a ticket's end, which a cache cannot. No GSSAPI encryption and no `sspi`
+method: pgx speaks neither. Tests: `gssapi/krb5_test.go`, and `TestLiveSignIn`
+against a server that says `gss`.
 
 ## Text layer (`pgsql/`)
 

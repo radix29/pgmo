@@ -89,6 +89,21 @@ classDiagram
         +QueryID int64
         +Raw string
         +IsDeadlock() bool
+        +Audit() (*AuditRecord, bool)
+    }
+
+    class AuditRecord {
+        +Type string
+        +StatementID int64
+        +SubstatementID int64
+        +Class string
+        +Command string
+        +ObjectType string
+        +ObjectName string
+        +Statement string
+        +Parameters string
+        +Rows int64
+        +HasRows bool
     }
 
     class LogFile {
